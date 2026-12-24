@@ -363,7 +363,7 @@ testWebhookVerification();
 ## Support
 
 For webhook verification issues:
-- Documentation: https://github.com/olaleyeolajide81-sketch/Very-Princess
+- Documentation: https://github.com/Zakky-Fat/Very-Princess
 - Check webhook test endpoint in Very Princess dashboard
 - Contact support with specific error details and headers received
 

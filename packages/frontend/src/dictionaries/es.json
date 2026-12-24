@@ -13,6 +13,7 @@
   },
   "navigation": {
     "dashboard": "Panel de control",
+    "leaderboard": "Clasificación",
     "github": "Ver en GitHub",
     "stellar_network": "Red Stellar",
     "drips": "Drips"
@@ -67,6 +68,18 @@
     "status": "Estado",
     "actions": "Acciones"
   },
+  "settings": {
+    "email_preferences": "Preferencias de Correo",
+    "email_description": "Recibe notificaciones instantáneas cuando una organización asigne fondos a tu billetera.",
+    "email_label": "Correo Electrónico",
+    "email_placeholder": "mantenedor@ejemplo.com",
+    "save_email": "Guardar y Suscribirse",
+    "saving": "Verificando y Guardando...",
+    "remove_email": "Eliminar Correo",
+    "verify_ownership": "Verificación Requerida",
+    "verify_description": "Para evitar spam, debes firmar un mensaje con tu billetera para demostrar la propiedad antes de guardar tu correo.",
+    "opted_in": "Actualmente estás suscrito a las notificaciones por correo."
+  },
   "wallet": {
     "connect": "Conectar Billetera",
     "connecting": "Conectando...",
@@ -80,5 +93,16 @@
     "english": "English",
     "spanish": "Español",
     "japanese": "日本語"
+  },
+  "leaderboard": {
+    "title": "Clasificación de Mantenedores",
+    "description": "Celebrando a los mantenedores más activos y con mayores ingresos del ecosistema.",
+    "rank": "Rango",
+    "maintainer": "Mantenedor",
+    "earnings": "Ingresos Totales",
+    "orgs_assisted": "Orgs Apoyadas",
+    "copy_address": "Copiar Dirección",
+    "address_copied": "¡Dirección copiada!",
+    "total_payouts": "Pagos Totales"
   }
 }

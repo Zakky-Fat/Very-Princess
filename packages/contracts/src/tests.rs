@@ -34,7 +34,7 @@ mod tests {
         admins.push_back(admin1.clone());
         admins.push_back(admin2.clone());
         admins.push_back(admin3.clone());
-        
+
         client.init(&token_contract_id.address(), &admins, &2);
 
         Setup {
@@ -45,15 +45,12 @@ mod tests {
         }
     }
 
-    fn register_test_org(
-        env: &Env,
-        client: &PayoutRegistryClient<'_>,
-        _org_sym: Symbol,
-    ) -> Address {
+    fn register_test_org(env: &Env, client: &PayoutRegistryClient<'_>, org_sym: Symbol) -> Address {
         let admin = Address::generate(env);
         client.register_org(
-            &admin,
+            &org_sym,
             &String::from_str(env, "Test Organization"),
+            &admin,
         );
         admin
     }
@@ -107,12 +104,13 @@ mod tests {
     fn test_allocate_without_budget_panics() {
         let Setup { env, client, .. } = setup();
         let org_sym = symbol_short!("myorg");
-        register_test_org(&env, &client, org_sym.clone());
+        let admin = register_test_org(&env, &client, org_sym.clone());
 
         let maintainer = Address::generate(&env);
         client.add_maintainer(&org_sym, &maintainer);
 
-        let result = client.try_allocate_payout(&org_sym, &maintainer, &5_000_000_i128, &1234567890_u64);
+        let result =
+            client.try_allocate_payout(&admin, &org_sym, &maintainer, &5_000_000_i128, &0_u64);
         assert!(result.is_err());
     }
 
@@ -122,7 +120,7 @@ mod tests {
             env, client, token, ..
         } = setup();
         let org_sym = symbol_short!("myorg");
-        register_test_org(&env, &client, org_sym.clone());
+        let admin = register_test_org(&env, &client, org_sym.clone());
 
         let maintainer = Address::generate(&env);
         client.add_maintainer(&org_sym, &maintainer);
@@ -133,7 +131,7 @@ mod tests {
 
         client.fund_org(&org_sym, &donor, &20_000_000);
 
-        client.allocate_payout(&org_sym, &maintainer, &5_000_000_i128, &1234567890_u64);
+        client.allocate_payout(&admin, &org_sym, &maintainer, &5_000_000_i128, &0_u64);
         assert_eq!(client.get_claimable_balance(&maintainer), 5_000_000);
         assert_eq!(client.get_org_budget(&org_sym), 15_000_000);
 
@@ -169,9 +167,18 @@ mod tests {
         client.fund_org(&org_sym, &donor, &100_000_000);
 
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 10_000_000 });
-        payouts.push_back(PayoutParams { maintainer: m2.clone(), amount: 20_000_000 });
-        payouts.push_back(PayoutParams { maintainer: m3.clone(), amount: 30_000_000 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 10_000_000,
+        });
+        payouts.push_back(PayoutParams {
+            maintainer: m2.clone(),
+            amount: 20_000_000,
+        });
+        payouts.push_back(PayoutParams {
+            maintainer: m3.clone(),
+            amount: 30_000_000,
+        });
 
         client.batch_allocate(&admin, &org_sym, &payouts);
 
@@ -199,8 +206,14 @@ mod tests {
         client.fund_org(&org_sym, &donor, &50_000_000);
 
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 25_000_000 });
-        payouts.push_back(PayoutParams { maintainer: m2.clone(), amount: 25_000_000 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 25_000_000,
+        });
+        payouts.push_back(PayoutParams {
+            maintainer: m2.clone(),
+            amount: 25_000_000,
+        });
 
         client.batch_allocate(&admin, &org_sym, &payouts);
 
@@ -225,7 +238,10 @@ mod tests {
         client.fund_org(&org_sym, &donor, &5_000_000);
 
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 10_000_000 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 10_000_000,
+        });
 
         let result = client.try_batch_allocate(&admin, &org_sym, &payouts);
         assert!(result.is_err());
@@ -251,7 +267,10 @@ mod tests {
 
         let impostor = Address::generate(&env);
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 5_000_000 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 5_000_000,
+        });
 
         let result = client.try_batch_allocate(&impostor, &org_sym, &payouts);
         assert!(result.is_err());
@@ -278,7 +297,10 @@ mod tests {
 
         // Try to batch allocate org_a funds to a maintainer from org_b
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 5_000_000 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 5_000_000,
+        });
 
         let result = client.try_batch_allocate(&admin_a, &org_a, &payouts);
         assert!(result.is_err());
@@ -294,7 +316,10 @@ mod tests {
         client.add_maintainer(&org_sym, &m1);
 
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 0 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 0,
+        });
 
         let result = client.try_batch_allocate(&admin, &org_sym, &payouts);
         assert!(result.is_err());
@@ -328,7 +353,10 @@ mod tests {
         client.fund_org(&org_sym, &donor, &30_000_000);
 
         let mut payouts = Vec::new(&env);
-        payouts.push_back(PayoutParams { maintainer: m1.clone(), amount: 12_000_000 });
+        payouts.push_back(PayoutParams {
+            maintainer: m1.clone(),
+            amount: 12_000_000,
+        });
         client.batch_allocate(&admin, &org_sym, &payouts);
 
         assert_eq!(client.get_claimable_balance(&m1), 12_000_000);
@@ -348,19 +376,19 @@ mod tests {
         let admin2 = Address::generate(&env);
 
         // Add admin2
-        client.add_admin(&org_sym, &admin2);
+        client.add_admin(&admin1, &org_sym, &admin2);
         let org = client.get_org(&org_sym);
         assert_eq!(org.admins.len(), 2);
         assert!(org.admins.contains(&admin2));
 
         // Remove admin1
-        client.remove_admin(&org_sym, &admin1);
+        client.remove_admin(&admin2, &org_sym, &admin1);
         let org = client.get_org(&org_sym);
         assert_eq!(org.admins.len(), 1);
         assert_eq!(org.admins.get(0).unwrap(), admin2);
 
         // Cannot remove the last admin
-        let result = client.try_remove_admin(&org_sym, &admin2);
+        let result = client.try_remove_admin(&admin2, &org_sym, &admin2);
         assert!(result.is_err());
     }
 
@@ -368,13 +396,13 @@ mod tests {
     fn test_max_admin_limit() {
         let Setup { env, client, .. } = setup();
         let org_sym = symbol_short!("maxorg");
-        register_test_org(&env, &client, org_sym.clone());
+        let admin = register_test_org(&env, &client, org_sym.clone());
 
         for _ in 0..9 {
-            client.add_admin(&org_sym, &Address::generate(&env));
+            client.add_admin(&admin, &org_sym, &Address::generate(&env));
         }
 
-        let result = client.try_add_admin(&org_sym, &Address::generate(&env));
+        let result = client.try_add_admin(&admin, &org_sym, &Address::generate(&env));
         assert!(result.is_err()); // Limit is 10
     }
 
@@ -383,68 +411,55 @@ mod tests {
     #[test]
     fn test_multisig_upgrade_with_three_keypairs() {
         let env = Env::default();
+        env.mock_all_auths();
         let token_admin = Address::generate(&env);
-        let token_contract_id = env.register_stellar_asset_contract_v2(token_admin.clone());
-        let token_client = token::StellarAssetClient::new(&env, &token_contract_id.address());
+        let token_contract_id = env.register_stellar_asset_contract_v2(token_admin);
 
         let contract_id = env.register_contract(None, PayoutRegistry);
         let client = PayoutRegistryClient::new(&env, &contract_id);
 
-        // Create 3 unique protocol admin keypairs
         let admin1 = Address::generate(&env);
         let admin2 = Address::generate(&env);
         let admin3 = Address::generate(&env);
-        
+
         let mut admins = Vec::new(&env);
         admins.push_back(admin1.clone());
         admins.push_back(admin2.clone());
         admins.push_back(admin3.clone());
-        
-        // Initialize with threshold of 2 (requires 2-of-3 signatures)
+
+        // Initialize with threshold of 2 (requires 2-of-3 distinct protocol admins)
         client.init(&token_contract_id.address(), &admins, &2);
 
-        // Verify multisig configuration
         let multisig_admin = client.get_multisig_admin();
         assert_eq!(multisig_admin.admins.len(), 3);
         assert_eq!(multisig_admin.threshold, 2);
 
-        // Test 1: Upgrade with only 1 signature should fail
-        env.set_auths(&[]);
-        env.mock_auths(&[(&admin1, &123)]);
-        
-        let new_wasm_hash = soroban_sdk::BytesN::from_array(&env, &[1; 32]);
-        let result = client.try_upgrade(&new_wasm_hash);
-        assert!(result.is_err());
-        assert_eq!(result.err().unwrap().to_string(), "ContractError(4)"); // insufficient multisig signatures
+        // Test 1: Pause with only 1 signer should fail (InsufficientMultisigAuth)
+        let mut one_signer = Vec::new(&env);
+        one_signer.push_back(admin1.clone());
+        assert!(client.try_pause_protocol(&one_signer).is_err());
 
-        // Test 2: Upgrade with 2 signatures should succeed
-        env.set_auths(&[]);
-        env.mock_auths(&[(&admin1, &123), (&admin2, &456)]);
-        
-        let result = client.try_upgrade(&new_wasm_hash);
-        assert!(result.is_ok());
+        // Test 2: Duplicate signer cannot satisfy threshold of 2
+        let mut dup_signers = Vec::new(&env);
+        dup_signers.push_back(admin1.clone());
+        dup_signers.push_back(admin1.clone());
+        assert!(client.try_pause_protocol(&dup_signers).is_err());
 
-        // Test 3: Pause with 2 signatures should succeed
-        env.set_auths(&[]);
-        env.mock_auths(&[(&admin2, &789), (&admin3, &101112)]);
-        
-        let result = client.try_pause_protocol();
-        assert!(result.is_ok());
+        // Test 3: Pause with 2 distinct protocol admins should succeed
+        let mut two_signers = Vec::new(&env);
+        two_signers.push_back(admin2.clone());
+        two_signers.push_back(admin3.clone());
+        assert!(client.try_pause_protocol(&two_signers).is_ok());
         assert_eq!(client.get_protocol_state(), crate::ProtocolState::Paused);
 
-        // Test 4: Unpause with only 1 signature should fail
-        env.set_auths(&[]);
-        env.mock_auths(&[(&admin1, &131415)]);
-        
-        let result = client.try_unpause_protocol();
-        assert!(result.is_err());
+        // Test 4: Unpause with only 1 signer should fail
+        assert!(client.try_unpause_protocol(&one_signer).is_err());
 
-        // Test 5: Unpause with 2 signatures should succeed
-        env.set_auths(&[]);
-        env.mock_auths(&[(&admin1, &161718), (&admin3, &192021)]);
-        
-        let result = client.try_unpause_protocol();
-        assert!(result.is_ok());
+        // Test 5: Unpause with 2 distinct protocol admins should succeed
+        let mut two_other_signers = Vec::new(&env);
+        two_other_signers.push_back(admin1.clone());
+        two_other_signers.push_back(admin3.clone());
+        assert!(client.try_unpause_protocol(&two_other_signers).is_ok());
         assert_eq!(client.get_protocol_state(), crate::ProtocolState::Active);
     }
 }

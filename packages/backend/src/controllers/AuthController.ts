@@ -1,95 +1,97 @@
 /**
  * @file AuthController.ts
- * @description Controller for Sign-In With Stellar (SIWS) authentication endpoints.
- *
- * This controller handles HTTP requests for nonce generation and verification,
- * providing a secure challenge-response authentication system for Stellar wallets.
+ * @description Controller for Sign-In With Stellar (SIWS) authentication.
  */
 
-import { authService, NonceResponse } from "../services/AuthService.js";
-import { z } from "zod";
-
-// ─── Validation Schemas ──────────────────────────────────────────────────────
-
-/** Validation for the GET /nonce query parameter. */
-const NonceQuery = z.object({
-  publicKey: z.string().min(56).max(56).regex(/^G/, "Must be a valid Stellar public key starting with 'G'"),
-});
-
-/** Validation for the POST /verify request body. */
-const VerifyAuthBody = z.object({
-  publicKey: z.string().min(56).max(56).regex(/^G/, "Must be a valid Stellar public key starting with 'G'"),
-  signature: z.string().min(1, "Signature is required"),
-  originalMessage: z.string().min(1, "Original message is required"),
-});
-
-// ─── Response Types ───────────────────────────────────────────────────────
-
-export interface NonceSuccessResponse {
-  success: true;
-  data: NonceResponse;
-}
+import { createHash } from "node:crypto";
+import { Keypair } from "@stellar/stellar-sdk";
+import jwt from "jsonwebtoken";
+import { authService, type NonceResponse } from "../services/AuthService.js";
+import { JWT_SECRET } from "../config/env.js";
 
 export interface VerifySuccessResponse {
   success: true;
   message: string;
+  token: string;
+  publicKey: string;
 }
 
-export interface ErrorResponse {
-  success: false;
-  error: string;
-  message: string;
-}
+/**
+ * Verifies an Ed25519 signature over a SIWS message.
+ * Supports both raw UTF-8 message signing (`Keypair.sign`) and
+ * SEP-0043 / Freighter `signMessage` (SHA-256 of `"Stellar Signed Message:\n" + message`).
+ */
+export function verifyStellarMessageSignature(
+  publicKey: string,
+  originalMessage: string,
+  signatureBase64: string
+): boolean {
+  try {
+    const keypair = Keypair.fromPublicKey(publicKey);
+    const sigBytes = Buffer.from(signatureBase64, "base64");
+    if (sigBytes.length !== 64) {
+      return false;
+    }
 
-// ─── Controller ─────────────────────────────────────────────────────────────
+    // 1. Direct Ed25519 signature over message bytes
+    const rawBytes = Buffer.from(originalMessage, "utf8");
+    if (keypair.verify(rawBytes, sigBytes)) {
+      return true;
+    }
+
+    // 2. SEP-0043 / Freighter signMessage digest
+    const sep0043Prefix = Buffer.from("Stellar Signed Message:\n", "utf8");
+    const sep0043Digest = createHash("sha256")
+      .update(Buffer.concat([sep0043Prefix, rawBytes]))
+      .digest();
+    return keypair.verify(sep0043Digest, sigBytes);
+  } catch {
+    return false;
+  }
+}
 
 export const authController = {
-  /**
-   * Generate a nonce for SIWS authentication.
-   * 
-   * @param publicKey - The user's Stellar public key
-   * @returns Promise resolving to nonce response with SIWS message
-   */
   async generateNonce(publicKey: string): Promise<NonceResponse> {
-    return await authService.generateNonce(publicKey);
+    return authService.generateNonce(publicKey);
   },
 
-  /**
-   * Verify a signature against a stored nonce.
-   * 
-   * @param publicKey - The user's Stellar public key
-   * @param signature - The signature to verify
-   * @param originalMessage - The original message that was signed
-   * @returns Promise resolving to verification result
-   */
   async verifySignature(
     publicKey: string,
     signature: string,
     originalMessage: string
   ): Promise<VerifySuccessResponse> {
-    // Extract nonce from the original message
     const nonceMatch = originalMessage.match(/Nonce: ([a-f0-9]+)/);
-    if (!nonceMatch) {
+    const nonce = nonceMatch?.[1];
+    if (!nonce) {
       throw new Error("Invalid message format: nonce not found");
     }
-
-    const nonce = nonceMatch[1];
-
-    // Verify the nonce exists and is valid
     const isValidNonce = await authService.verifyNonce(publicKey, nonce);
     if (!isValidNonce) {
       throw new Error("Invalid or expired nonce");
     }
 
-    // TODO: Implement actual signature verification using Stellar SDK
-    // For now, we'll assume the signature is valid if the nonce is valid
-    // In a production environment, you would use:
-    // const keypair = Keypair.fromPublicKey(publicKey);
-    // const isValid = keypair.verify(Buffer.from(originalMessage), Buffer.from(signature, 'base64'));
+    const isSignatureValid = verifyStellarMessageSignature(
+      publicKey,
+      originalMessage,
+      signature
+    );
+    if (!isSignatureValid) {
+      throw new Error("Invalid cryptographic signature");
+    }
+
+    // Consume nonce immediately to prevent replay attacks
+    await authService.invalidateNonce(publicKey);
+
+    const token = jwt.sign({ publicKey }, JWT_SECRET, {
+      expiresIn: "24h",
+      subject: publicKey,
+    });
 
     return {
       success: true,
       message: "Authentication verified successfully",
+      token,
+      publicKey,
     };
   },
 };

@@ -1,88 +1,52 @@
 /**
  * @file contract.ts
  * @description HTTP route definitions for the PayoutRegistry API.
+ * Registered at: /api/v1/contract
  *
- * Routes are defined as a Fastify plugin so they can be registered with a
- * URL prefix. This file intentionally contains only routing concerns —
- * all business logic lives in `contractController.ts`.
- *
- * Registered at: /api/v1/contract (see src/index.ts)
- *
- * ## Available Endpoints
- *
- * GET  /orgs/:orgId                          — Get organization details
- * GET  /orgs/:orgId/maintainers              — List maintainers for an org
- * GET  /orgs/:orgId/budget                   — Get organization's available budget
- * POST /orgs/:orgId/fund                     — Fund an organization's budget
- * GET  /maintainers/:address/balance         — Get claimable balance
- * POST /payouts                              — Allocate a payout
+ * Strictly non-custodial: write endpoints prepare unsigned XDR envelopes for
+ * client-side Freighter signing, and `/submit` broadcasts signed XDRs.
  */
 
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { contractController } from "../controllers/contractController.js";
 import { stellarService } from "../services/stellarService.js";
-import { Keypair } from "@stellar/stellar-sdk";
 
-// ─── Validation Schemas ──────────────────────────────────────────────────────
-
-/** Validation for the POST /orgs registration request body. */
 const RegisterOrgBody = z.object({
   id: z.string().min(1).max(9),
   name: z.string().min(1).max(64),
   admin: z.string().startsWith("G").length(56),
-  signerSecret: z.string().startsWith("S").length(56),
 });
 
-/** Validation for the POST /orgs/:orgId/fund request body. */
 const FundOrgBody = z.object({
   fromAddress: z.string().startsWith("G").length(56),
   amountStroops: z.string().regex(/^\d+$/, "Must be a positive integer string"),
-  signerSecret: z.string().startsWith("S").length(56),
 });
 
-/** Validation for the POST /payouts request body. */
 const AllocatePayoutBody = z.object({
-  /** Organization Symbol ID (max 9 characters). */
-  orgId: z.string().min(1).max(9),
-  /** Recipient maintainer's Stellar address (G...). */
+  adminAddress: z.string().startsWith("G").length(56),
+  orgId: z.string().min(1).max(32),
   maintainerAddress: z.string().startsWith("G").length(56),
-  /**
-   * Amount in stroops, supplied as a string to avoid JS number precision loss.
-   * 1 XLM = 10,000,000 stroops.
-   */
   amountStroops: z.string().regex(/^\d+$/, "Must be a positive integer string"),
-  /**
-   * Admin's Stellar secret key. See controller note — this is a scaffold
-   * convenience and should be replaced with client-signed XDR in production.
-   */
-  signerSecret: z.string().startsWith("S").length(56),
+  unlockTimestamp: z.number().int().nonnegative().optional(),
 });
 
-/** Validation for the POST /auth/verify request body. */
-const VerifyAuthBody = z.object({
-  publicKey: z.string().startsWith("G").length(56),
-  signature: z.string(),
-  originalMessage: z.string(),
+const ClaimBody = z.object({
+  maintainerAddress: z.string().startsWith("G").length(56),
 });
 
-// ─── Route Plugin ────────────────────────────────────────────────────────────
-
-// Export mock cache for nonce verification
-export const nonceCache = new Map<string, { nonce: string; expiresAt: number }>();
+const SubmitBody = z.object({
+  signedTransaction: z.string().min(1),
+});
 
 export const contractRoutes: FastifyPluginAsync = async (fastify) => {
-  /**
-   * GET /orgs
-   * Returns a paginated list of registered organizations.
-   *
-   * @example
-   * GET /api/v1/contract/orgs?page=1&limit=10
-   */
-  fastify.get<{ Querystring: { page?: string; limit?: string; search?: string } }>(
+  fastify.get<{
+    Querystring: { page?: string; limit?: string; search?: string };
+  }>(
     "/orgs",
     {
       schema: {
+        tags: ["Organizations"],
         querystring: {
           type: "object",
           properties: {
@@ -94,30 +58,36 @@ export const contractRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     async (request, reply) => {
-      const page = parseInt(request.query.page || "1", 10);
-      const limit = parseInt(request.query.limit || "10", 10);
-      const search = request.query.search;
-      const result = await contractController.getOrganizations(page, limit, search);
+      const page = Math.max(1, parseInt(request.query.page || "1", 10) || 1);
+      const limit = Math.min(
+        100,
+        Math.max(1, parseInt(request.query.limit || "10", 10) || 10)
+      );
+      const result = await contractController.getOrganizations(
+        page,
+        limit,
+        request.query.search
+      );
       return reply.send(result);
     }
   );
 
   /**
    * POST /orgs
-   * Registers a new organization on-chain and indexes it in the local database.
+   * Prepares an unsigned `register_org` XDR transaction for client-side signing.
    */
   fastify.post<{ Body: z.infer<typeof RegisterOrgBody> }>(
     "/orgs",
     {
       schema: {
+        tags: ["Organizations"],
         body: {
           type: "object",
-          required: ["id", "name", "admin", "signerSecret"],
+          required: ["id", "name", "admin"],
           properties: {
             id: { type: "string", minLength: 1, maxLength: 9 },
             name: { type: "string", minLength: 1, maxLength: 64 },
             admin: { type: "string" },
-            signerSecret: { type: "string" },
           },
         },
       },
@@ -131,130 +101,84 @@ export const contractRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      const { id, name, admin, signerSecret } = parsed.data;
-      const result = await contractController.registerOrganization(
+      const { id, name, admin } = parsed.data;
+      const result = await contractController.prepareRegisterOrganization(
         id,
         name,
-        admin,
-        signerSecret
+        admin
       );
-      return reply.status(201).send(result);
+      return reply.status(200).send(result);
     }
   );
 
-  /**
-   * GET /orgs/:orgId
-   * Returns the details of a registered organization.
-   *
-   * @example
-   * GET /api/v1/contract/orgs/stellar
-   */
   fastify.get<{ Params: { orgId: string } }>(
     "/orgs/:orgId",
     {
       schema: {
-        // description: "Get a registered organization by its Symbol ID.",
-        // tags: ["Organizations"],
+        tags: ["Organizations"],
         params: {
           type: "object",
-          properties: {
-            orgId: { type: "string", description: "Organization Symbol ID" },
-          },
+          properties: { orgId: { type: "string" } },
           required: ["orgId"],
-        },
-        response: {
-          200: {
-            type: "object",
-            properties: {
-              id: { type: "string" },
-              name: { type: "string" },
-              admin: { type: "string" },
-            },
-          },
         },
       },
     },
     async (request, reply) => {
-      const { orgId } = request.params;
-      const org = await contractController.getOrganization(orgId);
+      const org = await contractController.getOrganization(request.params.orgId);
       return reply.send(org);
     }
   );
 
-  /**
-   * GET /orgs/:orgId/maintainers
-   * Returns the list of maintainer addresses registered under an organization.
-   *
-   * @example
-   * GET /api/v1/contract/orgs/stellar/maintainers
-   */
   fastify.get<{ Params: { orgId: string } }>(
     "/orgs/:orgId/maintainers",
     {
       schema: {
-        // description: "List all maintainers for a given organization.",
-        // tags: ["Maintainers"],
+        tags: ["Organizations"],
         params: {
           type: "object",
-          properties: {
-            orgId: { type: "string" },
-          },
+          properties: { orgId: { type: "string" } },
           required: ["orgId"],
         },
       },
     },
     async (request, reply) => {
-      const { orgId } = request.params;
-      const result = await contractController.getMaintainers(orgId);
+      const result = await contractController.getMaintainers(
+        request.params.orgId
+      );
       return reply.send(result);
     }
   );
 
-  /**
-   * GET /orgs/:orgId/budget
-   * Returns the available budget for an organization.
-   *
-   * @example
-   * GET /api/v1/contract/orgs/stellar/budget
-   */
   fastify.get<{ Params: { orgId: string } }>(
     "/orgs/:orgId/budget",
     {
       schema: {
-        // description: "Get the secure available budget for an organization.",
-        // tags: ["Organizations"],
+        tags: ["Organizations"],
         params: {
           type: "object",
-          properties: {
-            orgId: { type: "string" },
-          },
+          properties: { orgId: { type: "string" } },
           required: ["orgId"],
         },
       },
     },
     async (request, reply) => {
-      const { orgId } = request.params;
-      const result = await contractController.getOrgBudget(orgId);
+      const result = await contractController.getOrgBudget(request.params.orgId);
       return reply.send(result);
     }
   );
 
   /**
    * POST /orgs/:orgId/fund
-   * Fund an organization's budget via SAC token transfer.
+   * Prepares an unsigned `fund_org` XDR transaction for client-side signing.
    */
-fastify.post<{ Params: { orgId: string } }>(
-  "/orgs/:orgId/fund",
-  {
-    config: {
-      rateLimit: {
-        max: 5,
-        timeWindow: "1 minute",
+  fastify.post<{ Params: { orgId: string } }>(
+    "/orgs/:orgId/fund",
+    {
+      config: {
+        rateLimit: { max: 10, timeWindow: "1 minute" },
       },
-    },
       schema: {
-        // description: "Fund an organization's budget using public Stellar Asset transfers.",
-        // tags: ["Organizations", "Funding"],
+        tags: ["Organizations"],
         params: {
           type: "object",
           properties: { orgId: { type: "string" } },
@@ -262,11 +186,10 @@ fastify.post<{ Params: { orgId: string } }>(
         },
         body: {
           type: "object",
-          required: ["fromAddress", "amountStroops", "signerSecret"],
+          required: ["fromAddress", "amountStroops"],
           properties: {
             fromAddress: { type: "string" },
             amountStroops: { type: "string" },
-            signerSecret: { type: "string" },
           },
         },
       },
@@ -280,82 +203,66 @@ fastify.post<{ Params: { orgId: string } }>(
         });
       }
 
-      const { orgId } = request.params;
-      const { fromAddress, amountStroops, signerSecret } = parsed.data;
-
-      const result = await contractController.fundOrg(
-        orgId,
-        fromAddress,
-        amountStroops,
-        signerSecret
+      const result = await contractController.prepareFundOrg(
+        request.params.orgId,
+        parsed.data.fromAddress,
+        parsed.data.amountStroops
       );
-      return reply.status(201).send(result);
+      return reply.status(200).send(result);
     }
   );
 
-  /**
-   * GET /maintainers/:address/balance
-   * Returns the claimable balance (in stroops and XLM) for a maintainer.
-   *
-   * @example
-   * GET /api/v1/contract/maintainers/GABC.../balance
-   */
   fastify.get<{ Params: { address: string } }>(
     "/maintainers/:address/balance",
     {
       schema: {
-        // description: "Get the claimable payout balance for a maintainer.",
-        // tags: ["Maintainers"],
+        tags: ["Contracts"],
         params: {
           type: "object",
-          properties: {
-            address: { type: "string", description: "Stellar public key (G...)" },
-          },
+          properties: { address: { type: "string" } },
           required: ["address"],
         },
       },
     },
     async (request, reply) => {
-      const { address } = request.params;
-      const result = await contractController.getClaimableBalance(address);
+      const result = await contractController.getClaimableBalance(
+        request.params.address
+      );
       return reply.send(result);
     }
   );
 
   /**
    * POST /payouts
-   * Allocate a payout from an organization to a specific maintainer.
-   *
-   * @example
-   * POST /api/v1/contract/payouts
-   * Body: { orgId, maintainerAddress, amountStroops, signerSecret }
+   * Prepares an unsigned `allocate_payout` XDR transaction for client-side signing.
    */
-fastify.post(
-  "/payouts",
-  {
-    config: {
-      rateLimit: {
-        max: 5,
-        timeWindow: "1 minute",
+  fastify.post(
+    "/payouts",
+    {
+      config: {
+        rateLimit: { max: 10, timeWindow: "1 minute" },
       },
-    },
       schema: {
-        // description: "Allocate a payout to a maintainer (org admin only).",
-        // tags: ["Payouts"],
+        tags: ["Contracts"],
         body: {
           type: "object",
-          required: ["orgId", "maintainerAddress", "amountStroops", "signerSecret"],
+          required: [
+            "adminAddress",
+            "orgId",
+            "maintainerAddress",
+            "amountStroops",
+          ],
           properties: {
+            adminAddress: { type: "string" },
             orgId: { type: "string" },
             maintainerAddress: { type: "string" },
             amountStroops: { type: "string" },
-            signerSecret: { type: "string" },
+            unlockTimestamp: { type: "integer" },
           },
         },
       },
     },
     async (request, reply) => {
-      // Parse and validate the request body with Zod.
       const parsed = AllocatePayoutBody.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
@@ -364,92 +271,76 @@ fastify.post(
         });
       }
 
-      const { orgId, maintainerAddress, amountStroops, signerSecret } =
-        parsed.data;
-      const result = await contractController.allocatePayout(
+      const {
+        adminAddress,
         orgId,
         maintainerAddress,
         amountStroops,
-        signerSecret
+        unlockTimestamp,
+      } = parsed.data;
+      const result = await contractController.prepareAllocatePayout(
+        adminAddress,
+        orgId,
+        maintainerAddress,
+        amountStroops,
+        unlockTimestamp
       );
-      return reply.status(201).send(result);
+      return reply.status(200).send(result);
     }
   );
 
-  /**
-   * GET /maintainer/:address
-   * Return an array of pending payouts: [{ orgId: "...", amount: 500 }]
-   */
   fastify.get<{ Params: { address: string } }>(
     "/maintainer/:address",
     {
       schema: {
+        tags: ["Contracts"],
         params: {
           type: "object",
-          properties: {
-            address: { type: "string", description: "Stellar public key (G...)" },
-          },
+          properties: { address: { type: "string" } },
           required: ["address"],
         },
       },
     },
     async (request, reply) => {
-      const { address } = request.params;
-      const payouts = await stellarService.getMaintainerPayouts(address);
+      const payouts = await stellarService.getMaintainerPayouts(
+        request.params.address
+      );
       return reply.send(payouts);
     }
   );
 
   /**
-   * POST /auth/nonce
-   * Generate an authentication nonce.
-   */
-  fastify.post(
-    "/auth/nonce",
-    {
-      schema: {
-        body: {
-          type: "object",
-          required: ["publicKey"],
-          properties: { publicKey: { type: "string" } }
-        }
-      }
-    },
-    async (request, reply) => {
-      const { publicKey } = request.body as { publicKey: string };
-      const nonce = Math.random().toString(36).substring(2);
-      nonceCache.set(publicKey, { nonce, expiresAt: Date.now() + 1000 * 60 * 5 });
-      return reply.send({ nonce });
-    }
-  );
-
-  /**
    * POST /claim
-   * Create a claim payout transaction for a maintainer.
+   * Prepares an unsigned `claim_payout` XDR transaction for client-side signing.
    */
   fastify.post(
     "/claim",
     {
       schema: {
+        tags: ["Contracts"],
         body: {
           type: "object",
-          required: ["orgId", "maintainerAddress"],
+          required: ["maintainerAddress"],
           properties: {
-            orgId: { type: "string" },
             maintainerAddress: { type: "string" },
           },
         },
       },
     },
     async (request, reply) => {
-      const { orgId, maintainerAddress } = request.body as {
-        orgId: string;
-        maintainerAddress: string;
-      };
+      const parsed = ClaimBody.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: "Invalid request body",
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
 
       try {
-        const transactionXdr = await contractController.createClaimTransaction(orgId, maintainerAddress);
-        return reply.send({ transactionXdr });
+        const result = await contractController.createClaimTransaction(
+          parsed.data.maintainerAddress
+        );
+        return reply.send(result);
       } catch (error) {
         return reply.status(400).send({
           error: "Failed to create claim transaction",
@@ -461,12 +352,13 @@ fastify.post(
 
   /**
    * POST /submit
-   * Submit a signed transaction to the Stellar network.
+   * Submits a client-signed Soroban transaction XDR to the Stellar network.
    */
   fastify.post(
     "/submit",
     {
       schema: {
+        tags: ["Contracts"],
         body: {
           type: "object",
           required: ["signedTransaction"],
@@ -477,43 +369,7 @@ fastify.post(
       },
     },
     async (request, reply) => {
-      const { signedTransaction } = request.body as {
-        signedTransaction: string;
-      };
-
-      try {
-        const result = await contractController.submitTransaction(signedTransaction);
-        return reply.send(result);
-      } catch (error) {
-        return reply.status(400).send({
-          error: "Failed to submit transaction",
-          message: error instanceof Error ? error.message : "Unknown error",
-        });
-      }
-    }
-  );
-
-  /**
-   * POST /auth/verify
-   * Verify wallet signature for authentication.
-   */
-  fastify.post(
-    "/auth/verify",
-    {
-      schema: {
-        body: {
-          type: "object",
-          required: ["publicKey", "signature", "originalMessage"],
-          properties: {
-            publicKey: { type: "string" },
-            signature: { type: "string" },
-            originalMessage: { type: "string" },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      const parsed = VerifyAuthBody.safeParse(request.body);
+      const parsed = SubmitBody.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({
           error: "Invalid request body",
@@ -521,34 +377,16 @@ fastify.post(
         });
       }
 
-      const { publicKey, signature, originalMessage } = parsed.data;
-
-      const cached = nonceCache.get(publicKey);
-      if (!cached) {
-        return reply.status(401).send({ error: "No pending authentication request found." });
-      }
-
-      if (Date.now() > cached.expiresAt) {
-        nonceCache.delete(publicKey);
-        return reply.status(401).send({ error: "Authentication request expired." });
-      }
-
       try {
-        const keypair = Keypair.fromPublicKey(publicKey);
-        const isValid = keypair.verify(
-          Buffer.from(originalMessage),
-          Buffer.from(signature, "base64")
+        const result = await contractController.submitTransaction(
+          parsed.data.signedTransaction
         );
-
-        if (!isValid) {
-          return reply.status(401).send({ error: "Invalid signature." });
-        }
-
-        nonceCache.delete(publicKey);
-
-        return reply.send({ success: true, message: "Authentication verified." });
-      } catch (err) {
-        return reply.status(401).send({ error: "Signature verification failed." });
+        return reply.send(result);
+      } catch (error) {
+        return reply.status(400).send({
+          error: "Failed to submit transaction",
+          message: error instanceof Error ? error.message : "Unknown error",
+        });
       }
     }
   );

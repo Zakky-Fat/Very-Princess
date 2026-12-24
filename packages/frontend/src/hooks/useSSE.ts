@@ -1,90 +1,95 @@
 /**
  * @file useSSE.ts
- * @description Server-Sent Events hook for real-time UI updates.
+ * @description Server-Sent Events hook for real-time UI updates and targeted SWR revalidation.
  */
 
-import { useEffect, useRef } from 'react';
-import useSWR, { mutate } from 'swr';
+import { useEffect, useRef, useState } from "react";
+import { mutate } from "swr";
 
-export interface SSEEvent {
-  type: string;
-  data: any;
-  timestamp: number;
-}
+const BACKEND_URL =
+  process.env["NEXT_PUBLIC_BACKEND_URL"] ??
+  process.env["NEXT_PUBLIC_API_URL"] ??
+  "http://localhost:3001";
 
 export function useSSE(url?: string) {
   const eventSourceRef = useRef<EventSource | null>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
-    const SSE_URL = url || `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001'}/api/events/stream`;
-    
+    const sseUrl = url || `${BACKEND_URL}/api/events/stream`;
+    let isDisposed = false;
+
+    const invalidateMatching = (prefix: string) => {
+      void mutate(
+        (key) => {
+          if (typeof key === "string") return key.includes(prefix);
+          if (Array.isArray(key)) {
+            return key.some(
+              (part) => typeof part === "string" && part.includes(prefix)
+            );
+          }
+          return false;
+        },
+        undefined,
+        { revalidate: true }
+      );
+    };
+
     const connect = () => {
-      try {
-        eventSourceRef.current = new EventSource(SSE_URL);
+      if (isDisposed) return;
 
-        eventSourceRef.current.onopen = () => {
-          console.log('SSE connection established');
-          if (reconnectTimeoutRef.current) {
-            clearTimeout(reconnectTimeoutRef.current);
-            reconnectTimeoutRef.current = null;
-          }
-        };
+      const es = new EventSource(sseUrl);
+      eventSourceRef.current = es;
 
-        eventSourceRef.current.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            console.log('SSE event received:', data);
+      es.onopen = () => {
+        setIsConnected(true);
+        if (reconnectTimeoutRef.current) {
+          clearTimeout(reconnectTimeoutRef.current);
+          reconnectTimeoutRef.current = null;
+        }
+      };
 
-            // Handle different event types
-            if (event.type === 'payout_claimed') {
-              // Invalidate relevant SWR caches
-              mutate('/api/v1/contract/maintainer');
-              mutate('/api/v1/contract/balance');
-              console.log('Invalidated payout-related caches');
-            }
+      // Named server events are NOT delivered to onmessage — register explicit listeners
+      es.addEventListener("payout_claimed", () => {
+        invalidateMatching("/api/v1/contract/maintainer");
+        invalidateMatching("/api/v1/contract/balance");
+        invalidateMatching("payouts");
+      });
 
-            if (event.type === 'funds_deposited') {
-              // Invalidate organization and budget caches
-              mutate('/api/v1/contract/orgs');
-              mutate('/api/v1/contract/budget');
-              console.log('Invalidated fund-related caches');
-            }
+      es.addEventListener("payout_allocated", () => {
+        invalidateMatching("/api/v1/contract/maintainer");
+        invalidateMatching("/api/v1/contract/orgs");
+        invalidateMatching("payouts");
+      });
 
-            if (event.type === 'blockchain_event') {
-              // Invalidate all caches for any blockchain event
-              mutate(() => true, undefined, { revalidate: true });
-              console.log('Invalidated all caches due to blockchain event');
-            }
+      es.addEventListener("funds_deposited", () => {
+        invalidateMatching("/api/v1/contract/orgs");
+        invalidateMatching("/api/v1/contract/budget");
+        invalidateMatching("orgs");
+      });
 
-          } catch (error) {
-            console.error('Error parsing SSE event:', error);
-          }
-        };
+      es.addEventListener("blockchain_event", () => {
+        void mutate(() => true, undefined, { revalidate: true });
+      });
 
-        eventSourceRef.current.onerror = (error) => {
-          console.error('SSE connection error:', error);
-          
-          // Attempt to reconnect after 5 seconds
+      es.onerror = () => {
+        setIsConnected(false);
+        es.close();
+        if (!isDisposed) {
           if (reconnectTimeoutRef.current) {
             clearTimeout(reconnectTimeoutRef.current);
           }
-          
-          reconnectTimeoutRef.current = setTimeout(() => {
-            console.log('Attempting to reconnect SSE...');
-            connect();
-          }, 5000);
-        };
-
-      } catch (error) {
-        console.error('Error creating SSE connection:', error);
-      }
+          reconnectTimeoutRef.current = setTimeout(connect, 5000);
+        }
+      };
     };
 
     connect();
 
-    // Cleanup function
     return () => {
+      isDisposed = true;
+      setIsConnected(false);
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
@@ -96,17 +101,9 @@ export function useSSE(url?: string) {
     };
   }, [url]);
 
-  return {
-    isConnected: eventSourceRef.current?.readyState === EventSource.OPEN,
-  };
+  return { isConnected };
 }
 
-/**
- * Hook that combines SSE with SWR for automatic cache invalidation
- */
 export function useSSEWithSWR(sseUrl?: string) {
-  const sse = useSSE(sseUrl);
-  
-  // You can add additional SWR-related logic here
-  return sse;
+  return useSSE(sseUrl);
 }

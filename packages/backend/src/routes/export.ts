@@ -14,11 +14,8 @@
 
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
-import { PrismaClient } from "@prisma/client";
 import csv from "fast-csv";
-
-// Initialize Prisma client
-const prisma = new PrismaClient();
+import { prisma } from "../services/db.js";
 
 // ─── Validation Schemas ──────────────────────────────────────────────────────
 
@@ -37,7 +34,7 @@ const AddressParamsSchema = z.object({
 interface ExportRecord {
   date: string;
   orgId: string;
-  orgName?: string;
+  orgName?: string | undefined;
   maintainerAddress: string;
   amountXlm: string;
   amountStroops: string;
@@ -63,19 +60,43 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
    * GET /api/export/payouts/GABC...XYZ?type=csv&startDate=2024-01-01T00:00:00Z
    */
   fastify.get<{
-    Params: z.infer<typeof AddressParamsSchema>;
-    Querystring: z.infer<typeof ExportQuerySchema>;
+    Params: { address: string };
+    Querystring: { type?: string; startDate?: string; endDate?: string };
   }>(
     "/payouts/:address",
     {
       schema: {
-        params: AddressParamsSchema,
-        querystring: ExportQuerySchema,
+        tags: ["Export"],
+        params: {
+          type: "object",
+          required: ["address"],
+          properties: {
+            address: { type: "string" },
+          },
+        },
+        querystring: {
+          type: "object",
+          required: ["type"],
+          properties: {
+            type: { type: "string", enum: ["csv", "json"] },
+            startDate: { type: "string" },
+            endDate: { type: "string" },
+          },
+        },
       },
     },
     async (request, reply) => {
-      const { address } = request.params;
-      const { type, startDate, endDate } = request.query;
+      const parsedParams = AddressParamsSchema.safeParse(request.params);
+      const parsedQuery = ExportQuerySchema.safeParse(request.query);
+      if (!parsedParams.success || !parsedQuery.success) {
+        return reply.status(400).send({
+          error: "Invalid parameters",
+          message: "Provide a valid Stellar address and export type (csv or json).",
+        });
+      }
+
+      const { address } = parsedParams.data;
+      const { type, startDate, endDate } = parsedQuery.data;
 
       try {
         // Build date filter
@@ -126,7 +147,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
           let maintainerAddress = address;
           let amountStroops = "0";
           let amountXlm = "0";
-          let usdValue = tx.volumeUSD?.toString() || "0";
+          const usdValue = tx.volumeUSD?.toString() || "0";
 
           try {
             // Parse raw data to extract additional information
@@ -144,7 +165,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
             // Convert stroops to XLM
             amountXlm = (Number(amountStroops) / 10_000_000).toFixed(7);
           } catch (error) {
-            fastify.log.error("Error parsing transaction raw data:", error);
+            fastify.log.error(error, "Error parsing transaction raw data");
           }
 
           return {
@@ -225,7 +246,7 @@ export const exportRoutes: FastifyPluginAsync = async (fastify) => {
           };
         }
       } catch (error) {
-        fastify.log.error("Export error:", error);
+        fastify.log.error(error, "Export error");
         return reply.status(500).send({
           error: "Failed to export data",
           message: error instanceof Error ? error.message : "Unknown error",

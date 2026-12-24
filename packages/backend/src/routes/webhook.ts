@@ -1,40 +1,28 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { webhookService } from "../services/WebhookService.js";
-import { stellarService } from "../services/stellarService.js";
+import {
+  isOrganizationAdmin,
+  requireJwtAuth,
+} from "../plugins/authMiddleware.js";
 
 const WebhookConfigBody = z.object({
   url: z.string().url(),
 });
 
 export const webhookRoutes: FastifyPluginAsync = async (fastify) => {
-  // Simple auth middleware for these routes
-  // In a real app, this would use fastify.jwt.verify()
-  fastify.addHook("preHandler", async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return reply.status(401).send({ error: "Unauthorized", message: "Missing or invalid token" });
-    }
-    
-    // MOCK: Extracting public key from token (assuming token is just the public key for now)
-    // TODO: Implement real JWT verification
-    const token = authHeader.split(" ")[1];
-    (request as any).user = { publicKey: token };
-  });
+  fastify.addHook("preHandler", requireJwtAuth);
 
-  fastify.get("/", async (request, reply) => {
-    const { orgId } = request.params as { orgId: string };
-    const user = (request as any).user;
+  fastify.get<{ Params: { orgId: string } }>("/", async (request, reply) => {
+    const { orgId } = request.params;
+    const publicKey = request.user!.publicKey;
 
-    // Verify admin
     try {
-      const org = await stellarService.readOrganization(orgId);
-      // Multi-admin support check (from my previous edit in lib.rs)
-      const admins = org.admins as any[];
-      const isAdmin = admins.some(admin => String(admin) === user.publicKey);
-      
-      if (!isAdmin) {
-        return reply.status(403).send({ error: "Forbidden", message: "Only organization admins can manage webhooks" });
+      if (!(await isOrganizationAdmin(orgId, publicKey))) {
+        return reply.status(403).send({
+          error: "Forbidden",
+          message: "Only organization admins can manage webhooks",
+        });
       }
 
       const config = await webhookService.getConfig(orgId);
@@ -45,92 +33,105 @@ export const webhookRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.send({
         url: config.url,
         hasSecret: true,
-        // Mask the secret unless it's a reveal request (separate endpoint)
-        secret: "********************************"
+        secret: "********************************",
       });
-    } catch (error) {
+    } catch {
       return reply.status(500).send({ error: "Failed to fetch webhook config" });
     }
   });
 
-  fastify.post("/", async (request, reply) => {
-    const { orgId } = request.params as { orgId: string };
-    const user = (request as any).user;
-    const { url } = WebhookConfigBody.parse(request.body);
+  fastify.post<{ Params: { orgId: string } }>("/", async (request, reply) => {
+    const { orgId } = request.params;
+    const publicKey = request.user!.publicKey;
+    const parsed = WebhookConfigBody.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: "Invalid request body",
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
 
     try {
-      const org = await stellarService.readOrganization(orgId);
-      const admins = org.admins as any[];
-      const isAdmin = admins.some(admin => String(admin) === user.publicKey);
-      
-      if (!isAdmin) {
-        return reply.status(403).send({ error: "Forbidden", message: "Only organization admins can manage webhooks" });
+      if (!(await isOrganizationAdmin(orgId, publicKey))) {
+        return reply.status(403).send({
+          error: "Forbidden",
+          message: "Only organization admins can manage webhooks",
+        });
       }
 
-      const config = await webhookService.updateConfig(orgId, url);
+      const config = await webhookService.updateConfig(orgId, parsed.data.url);
       return reply.send(config);
-    } catch (error) {
+    } catch {
       return reply.status(500).send({ error: "Failed to update webhook config" });
     }
   });
 
-  fastify.get("/deliveries", async (request, reply) => {
-    const { orgId } = request.params as { orgId: string };
-    const user = (request as any).user;
+  fastify.get<{ Params: { orgId: string } }>(
+    "/deliveries",
+    async (request, reply) => {
+      const { orgId } = request.params;
+      const publicKey = request.user!.publicKey;
 
-    try {
-      const org = await stellarService.readOrganization(orgId);
-      const admins = org.admins as any[];
-      const isAdmin = admins.some(admin => String(admin) === user.publicKey);
-      
-      if (!isAdmin) {
-        return reply.status(403).send({ error: "Forbidden", message: "Only organization admins can view deliveries" });
+      try {
+        if (!(await isOrganizationAdmin(orgId, publicKey))) {
+          return reply.status(403).send({
+            error: "Forbidden",
+            message: "Only organization admins can view deliveries",
+          });
+        }
+
+        const config = await webhookService.getConfig(orgId);
+        return reply.send(config?.deliveries ?? []);
+      } catch {
+        return reply.status(500).send({ error: "Failed to fetch deliveries" });
       }
-
-      const config = await webhookService.getConfig(orgId);
-      return reply.send(config?.deliveries || []);
-    } catch (error) {
-      return reply.status(500).send({ error: "Failed to fetch deliveries" });
     }
-  });
+  );
 
-  fastify.post("/test", async (request, reply) => {
-    const { orgId } = request.params as { orgId: string };
-    const user = (request as any).user;
+  fastify.post<{ Params: { orgId: string } }>(
+    "/test",
+    async (request, reply) => {
+      const { orgId } = request.params;
+      const publicKey = request.user!.publicKey;
 
-    try {
-      const org = await stellarService.readOrganization(orgId);
-      const admins = org.admins as any[];
-      const isAdmin = admins.some(admin => String(admin) === user.publicKey);
-      
-      if (!isAdmin) {
-        return reply.status(403).send({ error: "Forbidden", message: "Only organization admins can test webhooks" });
+      try {
+        if (!(await isOrganizationAdmin(orgId, publicKey))) {
+          return reply.status(403).send({
+            error: "Forbidden",
+            message: "Only organization admins can test webhooks",
+          });
+        }
+
+        const result = await webhookService.sendTestWebhook(orgId);
+        return reply.send(result);
+      } catch (error) {
+        return reply.status(500).send({
+          error: "Test webhook failed",
+          message: error instanceof Error ? error.message : "Unknown error",
+        });
       }
-
-      const result = await webhookService.sendTestWebhook(orgId);
-      return reply.send(result);
-    } catch (error) {
-      return reply.status(500).send({ error: "Test webhook failed", message: error instanceof Error ? error.message : "Unknown error" });
     }
-  });
+  );
 
-  fastify.get("/reveal", async (request, reply) => {
-    const { orgId } = request.params as { orgId: string };
-    const user = (request as any).user;
+  fastify.get<{ Params: { orgId: string } }>(
+    "/reveal",
+    async (request, reply) => {
+      const { orgId } = request.params;
+      const publicKey = request.user!.publicKey;
 
-    try {
-      const org = await stellarService.readOrganization(orgId);
-      const admins = org.admins as any[];
-      const isAdmin = admins.some(admin => String(admin) === user.publicKey);
-      
-      if (!isAdmin) {
-        return reply.status(403).send({ error: "Forbidden", message: "Only organization admins can reveal secrets" });
+      try {
+        if (!(await isOrganizationAdmin(orgId, publicKey))) {
+          return reply.status(403).send({
+            error: "Forbidden",
+            message: "Only organization admins can reveal secrets",
+          });
+        }
+
+        const config = await webhookService.getConfig(orgId);
+        return reply.send({ secret: config?.secret });
+      } catch {
+        return reply.status(500).send({ error: "Failed to reveal secret" });
       }
-
-      const config = await webhookService.getConfig(orgId);
-      return reply.send({ secret: config?.secret });
-    } catch (error) {
-      return reply.status(500).send({ error: "Failed to reveal secret" });
     }
-  });
+  );
 };

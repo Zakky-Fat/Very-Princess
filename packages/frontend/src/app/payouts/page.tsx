@@ -5,12 +5,12 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { WalletButton } from "@/components/WalletButton";
 import { useSSEWithSWR } from "@/hooks/useSSE";
-import { useUnifiedWallet } from "@/hooks/useUnifiedWallet";
+import { useWallet } from "@/contexts/WalletContext";
 
 interface PendingPayout {
   orgId: string;
@@ -20,7 +20,7 @@ interface PendingPayout {
 }
 
 export default function PayoutsPage() {
-  const { isConnected, publicKey, claimPayout, isSigning } = useUnifiedWallet();
+  const { isConnected, publicKey, claimPayout, isSigning } = useWallet();
   const [isExporting, setIsExporting] = useState(false);
 
   // Enable SSE for real-time updates
@@ -78,7 +78,7 @@ export default function PayoutsPage() {
       
       if (contentDisposition) {
         const filenameMatch = contentDisposition.match(/filename="?([^"]+)"?/);
-        if (filenameMatch) {
+        if (filenameMatch?.[1]) {
           filename = filenameMatch[1];
         }
       }

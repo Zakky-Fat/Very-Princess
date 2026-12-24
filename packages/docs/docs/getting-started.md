@@ -16,42 +16,29 @@ This guide walks you through registering your organization on the very-princess 
 
 ## Step 1 — Connect Your Wallet
 
-1. Navigate to the dashboard at `https://tradeflow.app`.
+1. Open the very-princess dashboard (`http://localhost:3000` in local dev).
 2. Click **Connect Wallet** in the top-right corner.
-3. Approve the connection request in the Freighter popup.
+3. Approve the connection request in Freighter.
 
-## Step 2 — Register Your Organization
+## Step 2 — Register Your Organization (Non-Custodial)
 
-Call the `register_org` contract function with your organization ID:
+Prepare an unsigned `register_org` transaction, sign it with Freighter, and broadcast it:
 
-```bash title="cURL"
-curl -X POST https://api.tradeflow.app/orgs \
+```bash title="cURL — Prepare unsigned XDR"
+curl -X POST http://localhost:3001/api/v1/contract/orgs \
   -H "Content-Type: application/json" \
-  -d '{"org_id": "my-org", "admin": "G..."}'
+  -d '{"id": "myorg", "name": "My Organization", "admin": "G..."}'
 ```
 
-```js title="Node.js"
-const response = await fetch("https://api.tradeflow.app/orgs", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ org_id: "my-org", admin: "G..." }),
-});
-const org = await response.json();
-```
+Sign the returned `transactionXdr` in Freighter and submit it:
 
-```python title="Python"
-import requests
-
-response = requests.post(
-    "https://api.tradeflow.app/orgs",
-    json={"org_id": "my-org", "admin": "G..."},
-)
-org = response.json()
+```bash title="cURL — Broadcast signed XDR"
+curl -X POST http://localhost:3001/api/v1/contract/submit \
+  -H "Content-Type: application/json" \
+  -d '{"signedTransaction": "<signed-xdr>"}'
 ```
 
 ## Step 3 — Fund Your Organization
-
-Send XLM to your organization's escrow address to build the public budget:
 
 1. In the dashboard, open your organization's detail page.
 2. Click **Fund Org** and enter the XLM amount.
@@ -59,28 +46,13 @@ Send XLM to your organization's escrow address to build the public budget:
 
 ## Step 4 — Allocate Payouts to Maintainers
 
-Use the `allocate_payout` endpoint to assign balances to individual maintainers:
-
-```bash title="cURL"
-curl -X POST https://api.tradeflow.app/orgs/my-org/payouts \
+```bash title="cURL — Prepare allocate_payout XDR"
+curl -X POST http://localhost:3001/api/v1/contract/payouts \
   -H "Content-Type: application/json" \
-  -d '{"maintainer": "G...", "amount_stroops": 5000000000}'
+  -d '{"adminAddress": "G...", "orgId": "myorg", "maintainerAddress": "G...", "amountStroops": "50000000"}'
 ```
 
-```js title="Node.js"
-await fetch("https://api.tradeflow.app/orgs/my-org/payouts", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ maintainer: "G...", amount_stroops: 5_000_000_000 }),
-});
-```
-
-```python title="Python"
-requests.post(
-    "https://api.tradeflow.app/orgs/my-org/payouts",
-    json={"maintainer": "G...", "amount_stroops": 5_000_000_000},
-)
-```
+Sign the returned `transactionXdr` with the admin's Freighter wallet and submit via `POST /api/v1/contract/submit`.
 
 ## Next Steps
 

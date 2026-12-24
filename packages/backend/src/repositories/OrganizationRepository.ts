@@ -1,5 +1,5 @@
 import { prisma } from "../services/db.js";
-import { Organization } from "@prisma/client";
+import type { Organization, Prisma } from "@prisma/client";
 
 export class OrganizationRepository {
   async findById(id: string): Promise<Organization | null> {
@@ -9,12 +9,14 @@ export class OrganizationRepository {
   }
 
   async findMany(skip: number, take: number, search?: string): Promise<Organization[]> {
-    const where = search ? {
-      OR: [
-        { id: { contains: search, mode: 'insensitive' } },
-        { name: { contains: search, mode: 'insensitive' } },
-      ],
-    } : {};
+    const where: Prisma.OrganizationWhereInput = search
+      ? {
+          OR: [
+            { id: { contains: search, mode: "insensitive" } },
+            { name: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {};
 
     return prisma.organization.findMany({
       where,
@@ -25,12 +27,14 @@ export class OrganizationRepository {
   }
 
   async count(search?: string): Promise<number> {
-    const where = search ? {
-      OR: [
-        { id: { contains: search, mode: 'insensitive' } },
-        { name: { contains: search, mode: 'insensitive' } },
-      ],
-    } : {};
+    const where: Prisma.OrganizationWhereInput = search
+      ? {
+          OR: [
+            { id: { contains: search, mode: "insensitive" } },
+            { name: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {};
 
     return prisma.organization.count({ where });
   }

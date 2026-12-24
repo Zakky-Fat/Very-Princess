@@ -1,90 +1,85 @@
 /**
  * @file stellarService.ts
- * @description Core Stellar service layer.
+ * @description Core Stellar / Soroban service layer.
  *
- * This service is the single integration point between the application and the
- * Stellar network. It wraps both:
- *
- *   - `@stellar/stellar-sdk`           — Horizon REST API & Soroban RPC (`SorobanRpc` namespace)
- *
- * All network interaction flows through this class. Controllers should import
- * from this service rather than instantiating SDK objects directly.
- *
- * ## Extending This Service
- *
- * To add a new contract interaction (e.g., a new function you've added to
- * PayoutRegistry):
- *
- *  1. Add a new method below following the pattern of `readClaimableBalance`.
- *  2. Build the `xdr.ScVal` argument list using `nativeToScVal` or the
- *     Soroban SDK helpers.
- *  3. Use `simulateTransaction` for read-only calls and `sendTransaction`
- *     for state-changing calls.
- *
- * ## Architecture & Data Flow
- *
- * 1. Request: Controller calls a service method (e.g., `readClaimableBalance`).
- * 2. Preparation: Service builds an XDR envelope for the contract call.
- * 3. Simulation: Service sends the XDR to Soroban RPC for simulation.
- * 4. Response: RPC returns the simulation result (return value + footprint).
- * 5. Parsing: Service decodes the XDR return value into native JS types.
- *
- * ## Error Handling Policy
- *
- * - Transient Errors: Handled via `_callWithRetry` (exponential backoff).
- * - Contract Errors: Simulation failures are logged and thrown as standard Errors.
- * - Network Errors: Horizon/RPC timeouts are caught and retried up to 3 times.
- *
- * ## Scaling Considerations
- *
- * - Concurrent Calls: The service handles multiple parallel requests via async/await.
- * - Rate Limiting: Respects Stellar Testnet/Mainnet rate limits using the retry wrapper.
- * - Caching: Higher-level controllers (like `statsController`) implement caching
- *   to minimize redundant RPC calls.
- *
- * ## Security Best Practices
- *
- * - No Private Keys: This service should ideally only handle public keys and
- *   signed XDRs. Secret keys should be managed by the caller or a secure KMS.
- * - Input Validation: All addresses and identifiers should be validated before
- *   being used in XDR construction.
+ * Strictly non-custodial: this service NEVER handles secret keys.
+ * All state-changing operations return unsigned, simulated XDR envelopes
+ * to be signed client-side via Freighter and submitted through `submitTransaction`.
  */
 
 import {
+  BASE_FEE,
+  Contract,
   Horizon,
   Keypair,
+  SorobanRpc,
   TransactionBuilder,
-  BASE_FEE,
   nativeToScVal,
   scValToNative,
   xdr,
-  SorobanRpc,
 } from "@stellar/stellar-sdk";
 import {
   CONTRACT_ID,
   HORIZON_URL,
   NETWORK_PASSPHRASE,
+  PROFILE_START_LEDGER,
   RPC_URL,
 } from "../config/env.js";
 import { withRetry } from "../utils/retry.js";
-import { decodeI128ToBigInt, stroopsToXlm, decodeBase64Xdr } from "../utils/xdrDecoder.js";
-import type { AccountInfo, ContractCallResult, PayoutEvent, ProfileStats } from "@very-princess/types";
+import {
+  decodeBase64Xdr,
+  decodeI128ToBigInt,
+  stroopsToXlm,
+} from "../utils/xdrDecoder.js";
+import type {
+  AccountInfo,
+  ContractCallResult,
+  Organization,
+  PayoutEvent,
+  ProfileStats,
+} from "@very-princess/types";
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+export type { AccountInfo, ContractCallResult, Organization, PayoutEvent, ProfileStats };
 
-export type { AccountInfo, ContractCallResult, PayoutEvent, ProfileStats };
-// ─── Service ─────────────────────────────────────────────────────────────────
+export interface NormalizedOrganization extends Organization {
+  /** Primary administrator (first element of `admins`) for compatibility. */
+  admin: string;
+}
+
+export interface MaintainerPendingPayout {
+  orgId: string;
+  amountStroops: string;
+  amountXlm: string;
+}
+
+function normalizeOrganization(raw: Record<string, unknown>): NormalizedOrganization {
+  const rawAdmins = raw["admins"];
+  let admins: string[] = [];
+  if (Array.isArray(rawAdmins)) {
+    admins = rawAdmins.map((a) => String(a));
+  } else if (raw["admin"]) {
+    admins = [String(raw["admin"])];
+  }
+
+  const normalized: NormalizedOrganization = {
+    id: String(raw["id"] ?? ""),
+    name: String(raw["name"] ?? ""),
+    admins,
+    admin: admins[0] ?? "",
+  };
+  if (raw["metadata_cid"]) {
+    normalized.metadataCid = String(raw["metadata_cid"]);
+  }
+  return normalized;
+}
 
 export class StellarService {
-  /** Horizon server instance for REST API calls. */
   private readonly horizon: Horizon.Server;
-
-  /** Soroban RPC server for smart contract interactions. */
   private readonly rpcServer: SorobanRpc.Server;
 
   constructor() {
     this.horizon = new Horizon.Server(HORIZON_URL, {
-      allowHttp: HORIZON_URL.startsWith("http://"), // allow HTTP for local dev only
+      allowHttp: HORIZON_URL.startsWith("http://"),
     });
 
     this.rpcServer = new SorobanRpc.Server(RPC_URL, {
@@ -92,54 +87,33 @@ export class StellarService {
     });
   }
 
-  /**
-   * Helper to wrap calls with retry and backoff logic.
-   * 
-   * This method implements a standard exponential backoff strategy for handling
-   * rate limits (429 Too Many Requests) and transient network errors from both
-   * Horizon and Soroban RPC.
-   * 
-   * Implementation Details:
-   * - Uses `withRetry` utility from `../utils/retry.js`
-   * - Logs warnings on initial retries to assist in debugging
-   * - Logs a critical error if the maximum retry limit (default 3) is exceeded
-   * - Ensures that the application remains resilient under heavy network load
-   * 
-   * @param fn — The async function to be executed with retry logic.
-   * @returns The result of the function call if successful.
-   */
+  private getContract(): Contract {
+    if (!CONTRACT_ID) {
+      throw new Error("CONTRACT_ID environment variable is not configured.");
+    }
+    return new Contract(CONTRACT_ID);
+  }
+
   private async _callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
     return withRetry(fn, {
-      onRetry: (error, attempt) => {
+      onRetry: (_error, attempt) => {
         if (attempt >= 3) {
-          console.error(`[CRITICAL] High-priority: Rate limit backoff exceeded 3 times! (Attempt ${attempt})`);
+          console.error(
+            `[CRITICAL] Stellar RPC rate limit backoff exceeded 3 attempts (attempt ${attempt})`
+          );
         } else {
-          console.warn(`[Stellar] Rate limited. Retrying... (Attempt ${attempt})`);
+          console.warn(`[Stellar] Rate limited. Retrying... (attempt ${attempt})`);
         }
-      }
+      },
     });
   }
 
   // ── Horizon (Account) Operations ─────────────────────────────────────────
 
-  /**
-   * Fetch basic account information from Horizon.
-   *
-   * This is a standard Horizon operation that retrieves the current state of a
-   * Stellar account, including its sequence number, balances, and subentry count.
-   * It is used primarily to prepare transactions by fetching the current sequence
-   * number of the source account.
-   * 
-   * Technical Notes:
-   * - Communicates with the Horizon server via REST API.
-   * - Automatically retries on rate limits or transient errors.
-   * - The returned sequence number is used for the next transaction submission.
-   *
-   * @param publicKey — The Stellar public key (G...) of the account.
-   * @throws If the account does not exist on the network (404 Not Found).
-   */
   async getAccountInfo(publicKey: string): Promise<AccountInfo> {
-    const account = await this._callWithRetry(() => this.horizon.loadAccount(publicKey));
+    const account = await this._callWithRetry(() =>
+      this.horizon.loadAccount(publicKey)
+    );
     return {
       id: account.id,
       sequence: account.sequenceNumber(),
@@ -149,62 +123,57 @@ export class StellarService {
 
   // ── Soroban Read Operations ───────────────────────────────────────────────
 
-  /**
-   * Read the claimable balance for a maintainer address by simulating a
-   * `get_claimable_balance` contract invocation (no transaction fee, read-only).
-   *
-   * @param maintainerAddress — The Stellar address of the maintainer.
-   * @returns The claimable balance in stroops, or `0` if none.
-   */
   async readClaimableBalance(maintainerAddress: string): Promise<bigint> {
     const result = await this._simulateContractCall("get_claimable_balance", [
       nativeToScVal(maintainerAddress, { type: "address" }),
     ]);
-    return BigInt(scValToNative(result as xdr.ScVal) as number);
+    return BigInt(scValToNative(result) as bigint | number | string);
   }
 
-  /**
-   * Read full information about a registered organization.
-   *
-   * @param orgId — The Symbol ID of the organization (e.g. "stellar").
-   */
-  async readOrganization(orgId: string): Promise<Record<string, unknown>> {
+  async readOrganization(orgId: string): Promise<NormalizedOrganization> {
     const result = await this._simulateContractCall("get_org", [
       nativeToScVal(orgId, { type: "symbol" }),
     ]);
-    // scValToNative converts the contracttype struct to a JS object.
-    return scValToNative(result as xdr.ScVal) as Record<string, unknown>;
+    const raw = scValToNative(result) as Record<string, unknown>;
+    return normalizeOrganization(raw);
   }
 
-  /**
-   * Read the list of all registered organization IDs.
-   * This method fetches all `org_registered` events from the contract.
-   */
   async readAllOrganizations(): Promise<string[]> {
-    const startLedger = parseInt(process.env["PROFILE_START_LEDGER"] ?? "1", 10);
-    
-    // topic[0] = Symbol("VeryPrincess"), topic[1] = Symbol("org_registered")
-    const topic0 = nativeToScVal("VeryPrincess", { type: "symbol" }).toXDR("base64");
-    const topic1 = nativeToScVal("org_registered", { type: "symbol" }).toXDR("base64");
+    const topic0 = nativeToScVal("VeryPrincess", { type: "symbol" }).toXDR(
+      "base64"
+    );
+    const topic1 = nativeToScVal("org_registered", { type: "symbol" }).toXDR(
+      "base64"
+    );
 
-    const eventsResponse = await this.rpcServer.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [CONTRACT_ID],
-          topics: [[topic0, topic1]],
-        },
-      ],
-      limit: 1000,
-    });
+    const eventsResponse = await this._callWithRetry(() =>
+      this.rpcServer.getEvents({
+        startLedger: PROFILE_START_LEDGER,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [CONTRACT_ID],
+            topics: [[topic0, topic1]],
+          },
+        ],
+        limit: 1000,
+      })
+    );
 
     const orgIds = new Set<string>();
     for (const event of eventsResponse.events ?? []) {
       try {
-        // topic[2] = orgId Symbol
-        const orgId = scValToNative(event.topic[2]) as string;
-        orgIds.add(orgId);
+        if (event.topic[2]) {
+          const orgId = scValToNative(event.topic[2]) as string;
+          orgIds.add(orgId);
+        } else if (event.value) {
+          const val = scValToNative(event.value) as unknown;
+          if (Array.isArray(val) && val[0]) {
+            orgIds.add(String(val[0]));
+          } else if (typeof val === "string") {
+            orgIds.add(val);
+          }
+        }
       } catch {
         // Skip malformed events
       }
@@ -213,126 +182,78 @@ export class StellarService {
     return [...orgIds];
   }
 
-  /**
-   * Read the list of maintainer addresses for an organization.
-   *
-   * @param orgId — The Symbol ID of the organization.
-   * @returns An array of Stellar public key strings.
-   */
   async readMaintainers(orgId: string): Promise<string[]> {
     const result = await this._simulateContractCall("get_maintainers", [
       nativeToScVal(orgId, { type: "symbol" }),
     ]);
-    return scValToNative(result as xdr.ScVal) as string[];
+    return (scValToNative(result) as string[]) ?? [];
   }
 
-  /**
-   * Read the total budget currently held by an organization.
-   *
-   * @param orgId — The Symbol ID of the organization.
-   */
   async readOrgBudget(orgId: string): Promise<bigint> {
     const result = await this._simulateContractCall("get_org_budget", [
       nativeToScVal(orgId, { type: "symbol" }),
     ]);
-    return BigInt(scValToNative(result as xdr.ScVal) as number);
+    return BigInt(scValToNative(result) as bigint | number | string);
   }
 
-  /**
-   * Read complete organization details including budget from the contract.
-   * This method queries DataKey::Org(id) and DataKey::OrgBudget(id) directly.
-   *
-   * @param orgId — The Symbol ID of the organization.
-   * @returns Organization details with name, admin address, and budget.
-   */
   async readOrganizationDetails(orgId: string): Promise<{
     id: string;
     name: string;
     admin: string;
+    admins: string[];
     budgetStroops: string;
     budgetXlm: string;
-    metadataCid?: string;
+    metadataCid?: string | undefined;
   }> {
-    // Get organization data from DataKey::Org(id)
-    const orgResult = await this._simulateContractCall("get_org", [
-      nativeToScVal(orgId, { type: "symbol" }),
+    const [orgData, budgetStroops] = await Promise.all([
+      this.readOrganization(orgId),
+      this.readOrgBudget(orgId),
     ]);
-    const orgData = scValToNative(orgResult as xdr.ScVal) as Record<string, unknown>;
-
-    // Get budget from DataKey::OrgBudget(id)
-    const budgetResult = await this._simulateContractCall("get_org_budget", [
-      nativeToScVal(orgId, { type: "symbol" }),
-    ]);
-    const budgetStroops = BigInt(scValToNative(budgetResult as xdr.ScVal) as number);
 
     return {
-      id: orgData.id as string,
-      name: orgData.name as string,
-      admin: orgData.admin as string,
+      id: orgData.id,
+      name: orgData.name,
+      admin: orgData.admin,
+      admins: orgData.admins,
       budgetStroops: budgetStroops.toString(),
-      budgetXlm: (Number(budgetStroops) / 10_000_000).toFixed(7),
-      metadataCid: orgData.metadata_cid as string | undefined,
+      budgetXlm: stroopsToXlm(budgetStroops),
+      metadataCid: orgData.metadataCid,
     };
   }
 
-
-
-  // ── Add inside StellarService class, after readOrgBudget ──────────────────────
-
-  /**
-   * Fetch all historical payout events for a maintainer address.
-   *
-   * Uses Soroban RPC `getEvents` filtered by contract ID and the maintainer
-   * address in topic[1]. This is the on-chain equivalent of a DB index on
-   * `maintainerAddress`.
-   *
-   * NOTE: Soroban RPC retains roughly 17,280 ledgers (~24 hrs on Testnet).
-   * Set PROFILE_START_LEDGER in .env to the contract deployment ledger so
-   * history is not silently truncated.
-   *
-   * Expected event layout emitted by `allocate_payout`:
-   *   topics: [Symbol("allocate_payout"), Address(maintainer), Symbol(orgId)]
-   *   data:   i128(amountStroops)
-   *
-   * TODO: Confirm this matches the Rust contract's event::publish() call.
-   */
   async readProfileStats(maintainerAddress: string): Promise<ProfileStats> {
-    const startLedger = parseInt(
-      process.env["PROFILE_START_LEDGER"] ?? "1",
-      10
-    );
-
-    // Build XDR filter for topic[1] = maintainerAddress
     const addressXdr = nativeToScVal(maintainerAddress, {
       type: "address",
     }).toXDR("base64");
 
-    const eventsResponse = await this.rpcServer.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [CONTRACT_ID],
-          // topic[0] = any function name, topic[1] = this maintainer
-          topics: [["*", addressXdr]],
-        },
-      ],
-      limit: 200,
-    });
+    const eventsResponse = await this._callWithRetry(() =>
+      this.rpcServer.getEvents({
+        startLedger: PROFILE_START_LEDGER,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [CONTRACT_ID],
+            topics: [["*", addressXdr]],
+          },
+        ],
+        limit: 200,
+      })
+    );
 
     const payouts: PayoutEvent[] = [];
     const orgSet = new Set<string>();
-    let totalStroops = BigInt(0);
+    let totalStroops = 0n;
 
     for (const event of eventsResponse.events ?? []) {
       try {
-        // topic[2] = orgId Symbol, data = i128 amount
         const orgId = event.topic[2]
           ? (scValToNative(event.topic[2]) as string)
           : "unknown";
 
-        // Use decodeI128ToBigInt for proper i128 handling (prevents JS number precision loss)
-        const valueScVal = decodeBase64Xdr(event.value);
+        const valueScVal =
+          typeof event.value === "string"
+            ? decodeBase64Xdr(event.value)
+            : (event.value as xdr.ScVal);
         const amount = decodeI128ToBigInt(valueScVal);
 
         orgSet.add(orgId);
@@ -345,11 +266,10 @@ export class StellarService {
           txHash: event.txHash,
         });
       } catch {
-        // Skip any malformed events — don't crash the endpoint.
+        // Skip malformed events
       }
     }
 
-    // Sort timeline newest first.
     payouts.sort((a, b) => b.ledger - a.ledger);
 
     return {
@@ -360,383 +280,274 @@ export class StellarService {
       payouts,
     };
   }
+
   /**
-   * Get the current state of the contract for indexing purposes.
-   * This method fetches key contract data that should be indexed.
-   *
-   * @param contractId - The contract ID to query
-   * @returns Contract state data for indexing
+   * Returns pending claimable payout summary for a maintainer address.
    */
-  async getContractState(contractId: string): Promise<Record<string, unknown>> {
-    try {
-      // Get the ledger info to establish baseline
-      const ledger = await this._callWithRetry(() => this.rpcServer.getLatestLedger());
-
-      // In a real implementation, you would query specific contract storage keys
-      // For now, we'll return basic contract information
-      const contractState = {
-        contractId,
-        ledgerSequence: ledger.sequence,
-        timestamp: new Date().toISOString(), // Use current time since ledger doesn't have timestamp
-        // Add more contract-specific data as needed
-        // This could include total organizations, total budgets, etc.
-      };
-
-      return contractState;
-    } catch (error) {
-      console.error('Error fetching contract state:', error);
-      throw error;
+  async getMaintainerPayouts(
+    maintainerAddress: string
+  ): Promise<MaintainerPendingPayout[]> {
+    const balance = await this.readClaimableBalance(maintainerAddress);
+    if (balance <= 0n) {
+      return [];
     }
+
+    let orgId = "unknown";
+    try {
+      const maintainerResult = await this._simulateContractCall(
+        "get_maintainer",
+        [nativeToScVal(maintainerAddress, { type: "address" })]
+      );
+      const maintainer = scValToNative(maintainerResult) as {
+        org_id?: string;
+      };
+      if (maintainer?.org_id) {
+        orgId = String(maintainer.org_id);
+      }
+    } catch {
+      // Maintainer may not have a single org mapping
+    }
+
+    return [
+      {
+        orgId,
+        amountStroops: balance.toString(),
+        amountXlm: stroopsToXlm(balance),
+      },
+    ];
   }
 
-  /**
-   * Fetch Soroban events for the contract within a ledger range.
-   * 
-   * @param startLedger - The beginning ledger sequence (inclusive)
-   * @param topics - Optional topic filters (XDR-encoded strings)
-   * @param limit - Maximum number of events to return
-   * @returns Array of events
-   */
+  async getContractState(contractId: string): Promise<Record<string, unknown>> {
+    const ledger = await this._callWithRetry(() =>
+      this.rpcServer.getLatestLedger()
+    );
+    return {
+      contractId,
+      ledgerSequence: ledger.sequence,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
   async getEvents(
     startLedger: number,
     topics?: string[][],
-    limit: number = 1000
+    limit = 1000
   ): Promise<SorobanRpc.Api.GetEventsResponse> {
-    return this._callWithRetry(() => this.rpcServer.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [CONTRACT_ID],
-          topics: topics ?? [],
-        },
-      ],
-      limit,
-    }));
+    return this._callWithRetry(() =>
+      this.rpcServer.getEvents({
+        startLedger,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [CONTRACT_ID],
+            topics: topics ?? [],
+          },
+        ],
+        limit,
+      })
+    );
   }
 
-  /**
-   * Fetch Soroban events for a specific ledger range with end ledger.
-   * Used for batched querying to avoid timeouts.
-   * 
-   * @param startLedger - The beginning ledger sequence (inclusive)
-   * @param endLedger - The ending ledger sequence (inclusive)
-   * @param topics - Optional topic filters (XDR-encoded strings)
-   * @param limit - Maximum number of events to return
-   * @returns Array of events
-   */
   async getEventsInRange(
     startLedger: number,
     endLedger: number,
     topics?: string[][],
-    limit: number = 1000
+    limit = 1000
   ): Promise<SorobanRpc.Api.GetEventsResponse> {
-    return this._callWithRetry(() => this.rpcServer.getEvents({
-      startLedger,
-      endLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [CONTRACT_ID],
-          topics: topics ?? [],
-        },
-      ],
-      limit,
-    }));
+    const response = await this._callWithRetry(() =>
+      this.rpcServer.getEvents({
+        startLedger,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [CONTRACT_ID],
+            topics: topics ?? [],
+          },
+        ],
+        limit,
+      })
+    );
+    return {
+      ...response,
+      events: (response.events ?? []).filter((e) => e.ledger <= endLedger),
+    };
   }
 
-  /**
-   * Get the latest ledger sequence number.
-   * Used to determine the upper bound for event queries.
-   */
   async getLatestLedger(): Promise<number> {
-    const ledger = await this._callWithRetry(() => this.rpcServer.getLatestLedger());
+    const ledger = await this._callWithRetry(() =>
+      this.rpcServer.getLatestLedger()
+    );
     return ledger.sequence;
   }
 
-  // ── Soroban Write Operations ──────────────────────────────────────────────
+  // ── Unsigned XDR Builders (Client-Side Signing via Freighter) ─────────────
 
-  /**
-   * Initialize the contract with the global Token address.
-   */
-  async initContract(tokenAddress: string, signerSecret: string): Promise<ContractCallResult> {
-    return this._submitContractCall(
-      "init",
-      [nativeToScVal(tokenAddress, { type: "address" })],
-      signerSecret
-    );
-  }
-
-  /**
-   * Register a new organization on the contract.
-   * 
-   * @param id           — The organization's Symbol ID (max 9 chars).
-   * @param name         — The display name of the organization.
-   * @param admin        — The admin's Stellar public key.
-   * @param signerSecret — The admin's Stellar secret key.
-   */
-  async registerOrg(
+  async createRegisterOrgTransaction(
     id: string,
     name: string,
-    admin: string,
-    signerSecret: string
-  ): Promise<ContractCallResult> {
-    return this._submitContractCall(
-      "register_org",
-      [
-        nativeToScVal(id, { type: "symbol" }),
-        nativeToScVal(name, { type: "string" }),
-        nativeToScVal(admin, { type: "address" }),
-      ],
-      signerSecret
-    );
+    adminAddress: string
+  ): Promise<string> {
+    const args: xdr.ScVal[] = [
+      nativeToScVal(id, { type: "symbol" }),
+      nativeToScVal(name, { type: "string" }),
+      nativeToScVal(adminAddress, { type: "address" }),
+    ];
+    return this._prepareUnsignedContractCall(adminAddress, "register_org", args);
   }
 
-  /**
-   * Fund an organization's budget.
-   *
-   * @param orgId           — The organization's Symbol ID.
-   * @param fromAddress     — The funding donor's Stellar address.
-   * @param amountStroops   — Amount in stroops to donate.
-   * @param signerSecret    — The donor's Stellar secret key.
-   */
-  async fundOrg(
+  async createFundOrgTransaction(
     orgId: string,
     fromAddress: string,
-    amountStroops: bigint,
-    signerSecret: string
-  ): Promise<ContractCallResult> {
-    return this._submitContractCall(
-      "fund_org",
-      [
-        nativeToScVal(orgId, { type: "symbol" }),
-        nativeToScVal(fromAddress, { type: "address" }),
-        nativeToScVal(amountStroops, { type: "i128" }),
-      ],
-      signerSecret
-    );
+    amountStroops: bigint
+  ): Promise<string> {
+    return this._prepareUnsignedContractCall(fromAddress, "fund_org", [
+      nativeToScVal(orgId, { type: "symbol" }),
+      nativeToScVal(fromAddress, { type: "address" }),
+      nativeToScVal(amountStroops, { type: "i128" }),
+    ]);
   }
 
-  /**
-   * Allocate a payout to a maintainer by building and submitting a Soroban
-   * transaction signed by the org admin.
-   *
-   * ⚠️  Security note: In this scaffold the `signerSecret` is passed directly.
-   * In a production system, signing should happen client-side (via Freighter)
-   * and only the signed XDR should reach this endpoint.
-   *
-   * @param orgId           — The organization's Symbol ID.
-   * @param maintainerAddress — The maintainer's Stellar address.
-   * @param amountStroops   — Amount in stroops (bigint).
-   * @param signerSecret    — The admin's Stellar secret key (S...).
-   * @param unlockTimestamp — Optional unlock timestamp.
-   */
-  async allocatePayout(
+  async createAllocatePayoutTransaction(
+    adminAddress: string,
     orgId: string,
     maintainerAddress: string,
     amountStroops: bigint,
-    signerSecret: string,
-    unlockTimestamp: number = 0
-  ): Promise<ContractCallResult> {
-    return this._submitContractCall(
-      "allocate_payout",
-      [
-        nativeToScVal(orgId, { type: "symbol" }),
-        nativeToScVal(maintainerAddress, { type: "address" }),
-        nativeToScVal(amountStroops, { type: "i128" }),
-        nativeToScVal(unlockTimestamp, { type: "u64" }),
-      ],
-      signerSecret
+    unlockTimestamp = 0
+  ): Promise<string> {
+    return this._prepareUnsignedContractCall(adminAddress, "allocate_payout", [
+      nativeToScVal(adminAddress, { type: "address" }),
+      nativeToScVal(orgId, { type: "symbol" }),
+      nativeToScVal(maintainerAddress, { type: "address" }),
+      nativeToScVal(amountStroops, { type: "i128" }),
+      nativeToScVal(BigInt(unlockTimestamp), { type: "u64" }),
+    ]);
+  }
+
+  async createClaimPayoutTransaction(
+    maintainerAddress: string
+  ): Promise<string> {
+    return this._prepareUnsignedContractCall(
+      maintainerAddress,
+      "claim_payout",
+      [nativeToScVal(maintainerAddress, { type: "address" })]
     );
+  }
+
+  /**
+   * Submit a client-signed XDR transaction to Soroban RPC and poll for confirmation.
+   */
+  async submitTransaction(
+    signedTransactionXdr: string
+  ): Promise<ContractCallResult> {
+    const transaction = TransactionBuilder.fromXDR(
+      signedTransactionXdr,
+      NETWORK_PASSPHRASE
+    );
+
+    const sendResult = await this._callWithRetry(() =>
+      this.rpcServer.sendTransaction(transaction)
+    );
+
+    if (sendResult.status === "ERROR") {
+      throw new Error(
+        `Transaction failed: ${JSON.stringify(sendResult.errorResult ?? "Unknown error")}`
+      );
+    }
+
+    let getResult = await this._callWithRetry(() =>
+      this.rpcServer.getTransaction(sendResult.hash)
+    );
+    while (getResult.status === "NOT_FOUND") {
+      await new Promise((r) => setTimeout(r, 1000));
+      getResult = await this._callWithRetry(() =>
+        this.rpcServer.getTransaction(sendResult.hash)
+      );
+    }
+
+    if (getResult.status !== "SUCCESS") {
+      throw new Error(`Transaction not successful: ${getResult.status}`);
+    }
+
+    return {
+      success: true,
+      value: getResult.returnValue
+        ? scValToNative(getResult.returnValue)
+        : undefined,
+      transactionHash: sendResult.hash,
+    };
   }
 
   // ── Internal Helpers ──────────────────────────────────────────────────────
 
-  /**
-   * Simulate a read-only contract call via Soroban RPC `simulateTransaction`.
-   * Simulation does not consume fees and is suitable for view functions.
-   */
   private async _simulateContractCall(
     functionName: string,
     args: xdr.ScVal[]
   ): Promise<xdr.ScVal> {
-    // We need a temporary account for the simulation envelope.
-    // Using a well-known Testnet account placeholder is fine for simulation.
+    const contract = this.getContract();
     const sourceKeypair = Keypair.random();
-    const account = await this.horizon
-      .loadAccount(sourceKeypair.publicKey())
-      .catch(() => {
-        // Fall back to a dummy account for pure simulation.
-        return {
-          id: sourceKeypair.publicKey(),
-          sequenceNumber: () => "0",
-        } as unknown as Horizon.AccountResponse;
-      });
+    const dummyAccount = {
+      id: sourceKeypair.publicKey(),
+      accountId: () => sourceKeypair.publicKey(),
+      sequenceNumber: () => "0",
+      incrementSequenceNumber: () => {},
+    } as unknown as Horizon.AccountResponse;
 
-    const tx = new TransactionBuilder(account, {
+    const tx = new TransactionBuilder(dummyAccount, {
       fee: BASE_FEE,
       networkPassphrase: NETWORK_PASSPHRASE,
     })
-      .addOperation(
-        // @ts-expect-error — invokeContractFunction exists at runtime but is missing from SDK types
-        xdr.Operation.invokeContractFunction({
-          contractAddress: xdr.ScAddress.scAddressTypeContract(
-            xdr.Hash.fromXDR(CONTRACT_ID, "hex")
-          ),
-          functionName,
-          args,
-        })
-      )
+      .addOperation(contract.call(functionName, ...args))
       .setTimeout(30)
       .build();
 
-    const simResult = await this._callWithRetry(() => this.rpcServer.simulateTransaction(tx));
-
-    if (SorobanRpc.Api.isSimulationError(simResult)) {
-      throw new Error(`Simulation failed: ${simResult.error}`);
-    }
-
-    // result.retval is present on successful simulations (not reflected in SDK typings)
-    return (simResult.result as { retval: xdr.ScVal } | undefined)?.retval as xdr.ScVal;
-  }
-
-  /**
-   * Submit a state-changing contract call.
-   * Builds → Simulates (to get auth + footprint) → Signs → Sends.
-   */
-  private async _submitContractCall(
-    functionName: string,
-    args: xdr.ScVal[],
-    signerSecret: string
-  ): Promise<ContractCallResult> {
-    const keypair = Keypair.fromSecret(signerSecret);
-    const account = await this._callWithRetry(() => this.horizon.loadAccount(keypair.publicKey()));
-
-    const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: NETWORK_PASSPHRASE,
-    })
-      .addOperation(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (xdr.Operation as any).invokeContractFunction({
-          contractAddress: xdr.ScAddress.scAddressTypeContract(
-            xdr.Hash.fromXDR(CONTRACT_ID, "hex")
-          ),
-          functionName,
-          args,
-        })
-      )
-      .setTimeout(30)
-      .build();
-
-    // Simulate to get the authorisation + storage footprint.
-    const simResult = await this._callWithRetry(() => this.rpcServer.simulateTransaction(tx));
-    if (SorobanRpc.Api.isSimulationError(simResult)) {
-      throw new Error(`Simulation failed: ${simResult.error}`);
-    }
-
-    // Assemble the fully-prepared (authorised + footprint-extended) transaction.
-    const preparedTx = SorobanRpc.assembleTransaction(tx, simResult).build();
-    preparedTx.sign(keypair);
-
-    const sendResult = await this._callWithRetry(() => this.rpcServer.sendTransaction(preparedTx));
-
-    if (sendResult.status === "ERROR") {
-      throw new Error(`Transaction failed: ${JSON.stringify(sendResult)}`);
-    }
-
-    // Poll for confirmation.
-    let getResult = await this._callWithRetry(() => this.rpcServer.getTransaction(sendResult.hash));
-    while (getResult.status === "NOT_FOUND") {
-      await new Promise((r) => setTimeout(r, 1000));
-      getResult = await this._callWithRetry(() => this.rpcServer.getTransaction(sendResult.hash));
-    }
-
-    if (getResult.status !== "SUCCESS") {
-      throw new Error(`Transaction not successful: ${getResult.status}`);
-    }
-
-    return {
-      success: true,
-      value: scValToNative(getResult.returnValue as xdr.ScVal),
-      transactionHash: sendResult.hash,
-    };
-  }
-
-  /**
-   * Create a claim payout transaction for a maintainer.
-   */
-  async createClaimPayoutTransaction(orgId: string, maintainerAddress: string): Promise<string> {
-    if (!CONTRACT_ID) {
-      throw new Error("CONTRACT_ID not configured");
-    }
-
-    // Get the maintainer's account
-    const account = await this._callWithRetry(() => this.horizon.loadAccount(maintainerAddress));
-
-    // Build the claim_payout transaction
-    const contractArgs = [
-      nativeToScVal(orgId),
-    ];
-
-    const transaction = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: NETWORK_PASSPHRASE,
-    })
-      .addOperation({
-        type: "invoke_contract_function",
-        contract: CONTRACT_ID,
-        function: "claim_payout",
-        args: contractArgs,
-      } as any)
-      .setTimeout(30)
-      .build();
-
-    // Simulate the transaction to get the transaction data
-    const simResult = await this._callWithRetry(() => this.rpcServer.simulateTransaction(transaction));
-
-    if (SorobanRpc.Api.isSimulationError(simResult)) {
-      throw new Error(`Simulation error: ${simResult.error}`);
-    }
-
-    // Prepare the transaction for signing
-    const preparedTx = await this._callWithRetry(() =>
-      this.rpcServer.prepareTransaction(transaction, simResult)
+    const simResult = await this._callWithRetry(() =>
+      this.rpcServer.simulateTransaction(tx)
     );
 
-    return preparedTx.toXDR();
+    if (SorobanRpc.Api.isSimulationError(simResult)) {
+      throw new Error(`Simulation failed: ${simResult.error}`);
+    }
+
+    const retval = (simResult.result as { retval?: xdr.ScVal } | undefined)
+      ?.retval;
+    if (!retval) {
+      throw new Error(
+        `Simulation returned no value for function '${functionName}'`
+      );
+    }
+
+    return retval;
   }
 
-  /**
-   * Submit a signed transaction to the Stellar network.
-   */
-  async submitTransaction(signedTransactionXdr: string): Promise<ContractCallResult> {
-    const transaction = TransactionBuilder.fromXDR(signedTransactionXdr, NETWORK_PASSPHRASE);
+  private async _prepareUnsignedContractCall(
+    sourcePublicKey: string,
+    functionName: string,
+    args: xdr.ScVal[]
+  ): Promise<string> {
+    const contract = this.getContract();
+    const account = await this._callWithRetry(() =>
+      this.horizon.loadAccount(sourcePublicKey)
+    );
 
-    const sendResult = await this._callWithRetry(() => this.rpcServer.sendTransaction(transaction));
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(contract.call(functionName, ...args))
+      .setTimeout(300)
+      .build();
 
-    if (sendResult.status === "ERROR") {
-      throw new Error(`Transaction failed: ${sendResult.errorResult || 'Unknown error'}`);
+    const simResult = await this._callWithRetry(() =>
+      this.rpcServer.simulateTransaction(tx)
+    );
+
+    if (SorobanRpc.Api.isSimulationError(simResult)) {
+      throw new Error(`Simulation failed: ${simResult.error}`);
     }
 
-    // Poll for confirmation
-    let getResult = await this._callWithRetry(() => this.rpcServer.getTransaction(sendResult.hash));
-    while (getResult.status === "NOT_FOUND") {
-      await new Promise((r) => setTimeout(r, 1000));
-      getResult = await this._callWithRetry(() => this.rpcServer.getTransaction(sendResult.hash));
-    }
-
-    if (getResult.status !== "SUCCESS") {
-      throw new Error(`Transaction not successful: ${getResult.status}`);
-    }
-
-    return {
-      success: true,
-      value: scValToNative(getResult.returnValue as xdr.ScVal),
-      transactionHash: sendResult.hash,
-    };
+    const preparedTx = SorobanRpc.assembleTransaction(tx, simResult).build();
+    return preparedTx.toXDR();
   }
 }
 
-// Singleton export — avoids creating multiple SDK client instances.
 export const stellarService = new StellarService();

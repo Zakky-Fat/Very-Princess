@@ -1,26 +1,10 @@
 /**
  * @file env.ts
  * @description Centralised environment variable configuration.
- *
- * All environment variables are validated and parsed here. The rest of the
- * application imports from this module rather than accessing `process.env`
- * directly. This single-source-of-truth approach makes it easy for new
- * contributors to understand what configuration is available.
- *
- * Required setup:
- *   1. Copy `.env.example` → `.env` in the repo root.
- *   2. Fill in your values (especially CONTRACT_ID after deploying).
  */
 
 import "dotenv/config";
 
-// ─── Helper ──────────────────────────────────────────────────────────────────
-
-/**
- * Read an environment variable. If it is missing and no default is provided,
- * throws an error to fail fast during startup rather than at an unexpected
- * runtime point.
- */
 function env(key: string, defaultValue?: string): string {
   const value = process.env[key] ?? defaultValue;
   if (value === undefined) {
@@ -32,55 +16,62 @@ function env(key: string, defaultValue?: string): string {
   return value;
 }
 
-// ─── Auth & Notifications ────────────────────────────────────────────────────
+function optionalEnv(key: string): string | undefined {
+  const value = process.env[key];
+  return value && value.trim().length > 0 ? value : undefined;
+}
+
+// ─── Auth & Domain ───────────────────────────────────────────────────────────
 
 /**
- * Secret used to sign JWT tokens for one-click unsubscribes.
+ * Secret used to sign SIWS session JWTs and unsubscribe tokens.
+ * Required in production; falls back to a deterministic dev secret locally.
  */
-export const JWT_SECRET = env("JWT_SECRET");
+export const JWT_SECRET =
+  process.env["NODE_ENV"] === "production"
+    ? env("JWT_SECRET")
+    : env("JWT_SECRET", "very-princess-dev-jwt-secret-change-in-production");
 
 /**
- * API Key for the Resend transactional email service.
+ * Application domain embedded in Sign-In With Stellar (SIWS) challenges.
  */
-export const RESEND_API_KEY = env("RESEND_API_KEY");
+export const APP_DOMAIN = env("APP_DOMAIN", "very-princess");
 
 /**
- * The public URL of the frontend, used to generate absolute links in emails.
+ * The public URL of the frontend, used for CORS and email links.
  */
-export const FRONTEND_URL = env(
-  "FRONTEND_URL",
-  "http://localhost:3000"
-);
+export const FRONTEND_URL = env("FRONTEND_URL", "http://localhost:3000");
 
-// ─── Server ──────────────────────────────────────────────────────────────────
+// ─── Optional Integrations ───────────────────────────────────────────────────
+
+/** Optional Resend API key for transactional payout emails. */
+export const RESEND_API_KEY = optionalEnv("RESEND_API_KEY");
+
+/** Optional Pinata credentials for IPFS organization metadata uploads. */
+export const PINATA_API_KEY = optionalEnv("PINATA_API_KEY");
+export const PINATA_SECRET_API_KEY = optionalEnv("PINATA_SECRET_API_KEY");
+
+/** Optional Sentry DSN for production error tracking. */
+export const SENTRY_DSN = optionalEnv("SENTRY_DSN");
+
+// ─── Server & Infrastructure ─────────────────────────────────────────────────
 
 export const SERVER_PORT = parseInt(env("PORT", "3001"), 10);
 export const SERVER_HOST = env("HOST", "0.0.0.0");
+export const REDIS_URL = env("REDIS_URL", "redis://localhost:6379");
 
 // ─── Stellar Network ─────────────────────────────────────────────────────────
 
-/**
- * Horizon REST API base URL.
- * Defaults to the public Stellar Testnet endpoint.
- */
 export const HORIZON_URL = env(
   "HORIZON_URL",
   "https://horizon-testnet.stellar.org"
 );
 
-/**
- * Soroban RPC server URL.
- * Defaults to the public Stellar Testnet Soroban RPC endpoint.
- */
 export const RPC_URL = env(
   "RPC_URL",
   "https://soroban-testnet.stellar.org"
 );
 
-/**
- * The network passphrase is included in every transaction envelope to prevent
- * replay attacks across networks.
- */
 export const NETWORK_PASSPHRASE = env(
   "NETWORK_PASSPHRASE",
   "Test SDF Network ; September 2015"
@@ -88,14 +79,13 @@ export const NETWORK_PASSPHRASE = env(
 
 // ─── Contract ────────────────────────────────────────────────────────────────
 
-/**
- * The Bech32-encoded contract ID of the deployed PayoutRegistry.
- * Written to .env.contracts by packages/contracts/scripts/deploy.sh.
- */
 export const CONTRACT_ID = env("CONTRACT_ID", "");
-
-/**
- * The ledger sequence number when the contract was deployed.
- * Used to initialize the indexer's cursor.
- */
 export const DEPLOYMENT_LEDGER = parseInt(env("DEPLOYMENT_LEDGER", "0"), 10);
+export const PROFILE_START_LEDGER = parseInt(
+  env("PROFILE_START_LEDGER", "1"),
+  10
+);
+export const INDEXER_CRON_EXPRESSION = env(
+  "INDEXER_CRON_EXPRESSION",
+  "*/5 * * * *"
+);

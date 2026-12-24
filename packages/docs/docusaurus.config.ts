@@ -7,7 +7,7 @@ const config: Config = {
   tagline: "Stellar-Native Multi-Organization Payout Registry",
   favicon: "img/favicon.ico",
 
-  url: "https://docs.tradeflow.app",
+  url: "https://docs.very-princess.io",
   baseUrl: "/",
 
   organizationName: "Zakky-Fat",

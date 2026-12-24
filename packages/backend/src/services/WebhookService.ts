@@ -1,123 +1,109 @@
-import { webhookRepository } from "../repositories/WebhookRepository.js";
-import { createHash, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Queue } from "bullmq";
+import { webhookRepository } from "../repositories/WebhookRepository.js";
 import { redis } from "./cache.js";
 
 export interface WebhookJobData {
-  /** The unique ID of the organization to notify. */
   organizationId: string;
-  /** The name of the event being dispatched (e.g., 'payout_claimed'). */
   event: string;
-  /** The JSON-serializable payload data for the webhook. */
-  data: any;
+  data: unknown;
+}
+
+export interface TestWebhookResult {
+  success: boolean;
+  statusCode?: number;
+  message: string;
 }
 
 /**
- * Service for managing webhook configurations and dispatching events via BullMQ.
+ * Service for managing webhook configurations and dispatching signed events via BullMQ.
  */
 export class WebhookService {
-  /** The BullMQ queue for background webhook delivery. */
-  private webhookQueue: Queue;
+  private webhookQueue: Queue | null = null;
 
-  constructor() {
-    this.webhookQueue = new Queue("webhook-dispatch", {
-      connection: redis,
-      defaultJobOptions: {
-        attempts: 5,
-        backoff: {
-          type: "exponential",
-          delay: 5000,
+  private getQueue(): Queue {
+    if (!this.webhookQueue) {
+      this.webhookQueue = new Queue("webhook-dispatch", {
+        connection: redis,
+        defaultJobOptions: {
+          attempts: 5,
+          backoff: {
+            type: "exponential",
+            delay: 5000,
+          },
+          removeOnComplete: true,
+          removeOnFail: false,
         },
-        removeOnComplete: true,
-        removeOnFail: false,
-      },
-    });
+      });
+    }
+    return this.webhookQueue;
   }
 
-  /**
-   * Generates a cryptographically secure random secret for webhook signing.
-   * @returns A 64-character hex string.
-   */
   private generateWebhookSecret(): string {
-    return randomBytes(32).toString('hex');
+    return randomBytes(32).toString("hex");
   }
 
   /**
-   * Calculates a SHA-256 HMAC signature for a webhook payload.
-   * @param payload The raw stringified JSON payload.
-   * @param secret The organization's webhook secret.
-   * @returns The hex-encoded signature.
+   * Calculates an HMAC-SHA256 signature for a webhook payload.
    */
   calculateSignature(payload: string, secret: string): string {
-    return createHash('sha256').update(payload).update(secret).digest('hex');
+    return createHmac("sha256", secret).update(payload).digest("hex");
   }
 
   /**
-   * Ensures an organization has a webhook secret, generating one if necessary.
-   * @param organizationId The organization to generate a secret for.
-   * @returns The organization's secret.
+   * Verifies an HMAC-SHA256 webhook signature using constant-time comparison.
    */
+  verifySignature(payload: string, signature: string, secret: string): boolean {
+    const expected = this.calculateSignature(payload, secret);
+    const sigBuf = Buffer.from(signature, "utf8");
+    const expBuf = Buffer.from(expected, "utf8");
+    if (sigBuf.length !== expBuf.length) {
+      return false;
+    }
+    return timingSafeEqual(sigBuf, expBuf);
+  }
+
   async generateSecretForOrganization(organizationId: string): Promise<string> {
     const existingConfig = await webhookRepository.getConfig(organizationId);
-    
-    if (existingConfig && existingConfig.secret) {
+    if (existingConfig?.secret) {
       return existingConfig.secret;
     }
 
     const newSecret = this.generateWebhookSecret();
-    await webhookRepository.upsertConfig(organizationId, existingConfig?.url || "", newSecret);
+    await webhookRepository.upsertConfig(
+      organizationId,
+      existingConfig?.url || "",
+      newSecret
+    );
     return newSecret;
   }
 
-  /**
-   * Retrieves the current webhook configuration for an organization.
-   * @param organizationId The ID of the organization.
-   */
   async getConfig(organizationId: string) {
     return webhookRepository.getConfig(organizationId);
   }
 
-  /**
-   * Updates or creates a webhook URL configuration for an organization.
-   * @param organizationId The ID of the organization.
-   * @param url The external HTTP POST endpoint.
-   */
   async updateConfig(organizationId: string, url: string) {
     const secret = await this.generateSecretForOrganization(organizationId);
     return webhookRepository.upsertConfig(organizationId, url, secret);
   }
 
-  /**
-   * Dispatches a webhook asynchronously using BullMQ.
-   * @param organizationId The organization to notify.
-   * @param event The event name.
-   * @param data The payload data.
-   */
-  async queueWebhook(organizationId: string, event: string, data: any) {
+  async queueWebhook(organizationId: string, event: string, data: unknown) {
     const config = await webhookRepository.getConfig(organizationId);
     if (!config || !config.url) {
       return;
     }
 
-    await this.webhookQueue.add(`webhook:${event}:${organizationId}`, {
+    await this.getQueue().add(`webhook:${event}:${organizationId}`, {
       organizationId,
       event,
       data,
     });
   }
 
-  /**
-   * Specifically handles PayoutClaimed webhooks by queuing a background job.
-   * @param organizationId The ID of the organization.
-   * @param maintainer The address of the maintainer who claimed the payout.
-   * @param amountStroops The payout amount in stroops.
-   * @param txHash The transaction hash on the Stellar network.
-   * @param ledger The ledger sequence number.
-   */
   async dispatchPayoutClaimed(
-    organizationId: string, 
-    maintainer: string, 
-    amountStroops: string, 
+    organizationId: string,
+    maintainer: string,
+    amountStroops: string,
     txHash: string,
     ledger: number
   ) {
@@ -129,6 +115,78 @@ export class WebhookService {
       ledger,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  /**
+   * Sends a synchronous signed test webhook to the organization's configured URL
+   * and records the delivery attempt.
+   */
+  async sendTestWebhook(organizationId: string): Promise<TestWebhookResult> {
+    const config = await webhookRepository.getConfig(organizationId);
+    if (!config || !config.url) {
+      throw new Error("No webhook URL configured for this organization.");
+    }
+
+    const timestamp = new Date().toISOString();
+    const payload = {
+      id: `test_${randomBytes(8).toString("hex")}`,
+      event: "webhook.test",
+      timestamp,
+      organizationId,
+      data: {
+        message: "This is a test webhook delivery from very-princess.",
+      },
+    };
+
+    const payloadString = JSON.stringify(payload);
+    const signature = this.calculateSignature(payloadString, config.secret);
+
+    try {
+      const response = await fetch(config.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Very-Princess-Webhook/1.0",
+          "X-Very-Princess-Signature": signature,
+          "X-Very-Princess-Timestamp": timestamp,
+        },
+        body: payloadString,
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const responseBody = await response.text();
+      await webhookRepository.createDelivery(
+        config.id,
+        payload,
+        response.status,
+        responseBody
+      );
+
+      if (!response.ok) {
+        return {
+          success: false,
+          statusCode: response.status,
+          message: `Endpoint responded with HTTP ${response.status}`,
+        };
+      }
+
+      return {
+        success: true,
+        statusCode: response.status,
+        message: "Test webhook delivered successfully.",
+      };
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : "Unknown delivery error";
+      await webhookRepository.createDelivery(
+        config.id,
+        payload,
+        undefined,
+        undefined,
+        errorMessage
+      );
+      throw new Error(`Test webhook delivery failed: ${errorMessage}`);
+    }
   }
 }
 

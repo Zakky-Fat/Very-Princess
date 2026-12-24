@@ -11,32 +11,40 @@ export class PayoutService {
     };
   }
 
-  async fundOrg(
+  /**
+   * Prepares an unsigned `fund_org` Soroban transaction for client-side signing.
+   */
+  async prepareFundOrg(
     orgId: string,
     fromAddress: string,
-    amountStroops: string,
-    signerSecret: string
-  ) {
-    return stellarService.fundOrg(
+    amountStroops: string
+  ): Promise<{ transactionXdr: string }> {
+    const transactionXdr = await stellarService.createFundOrgTransaction(
       orgId,
       fromAddress,
-      BigInt(amountStroops),
-      signerSecret
+      BigInt(amountStroops)
     );
+    return { transactionXdr };
   }
 
-  async allocatePayout(
+  /**
+   * Prepares an unsigned `allocate_payout` Soroban transaction for client-side signing.
+   */
+  async prepareAllocatePayout(
+    adminAddress: string,
     orgId: string,
     maintainerAddress: string,
     amountStroops: string,
-    signerSecret: string
-  ) {
-    return stellarService.allocatePayout(
+    unlockTimestamp = 0
+  ): Promise<{ transactionXdr: string }> {
+    const transactionXdr = await stellarService.createAllocatePayoutTransaction(
+      adminAddress,
       orgId,
       maintainerAddress,
       BigInt(amountStroops),
-      signerSecret
+      unlockTimestamp
     );
+    return { transactionXdr };
   }
 }
 

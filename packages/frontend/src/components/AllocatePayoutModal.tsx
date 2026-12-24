@@ -6,7 +6,7 @@
 "use client";
 
 import { useState } from "react";
-import { useFreighter } from "@/hooks/useFreighter";
+import { useWallet } from "@/contexts/WalletContext";
 import { buildAllocatePayoutTransaction, submitSignedTransaction } from "@/lib/sorobanClient";
 import { toast } from "sonner";
 
@@ -17,7 +17,7 @@ interface AllocatePayoutModalProps {
 }
 
 export function AllocatePayoutModal({ orgId, onClose, onSuccess }: AllocatePayoutModalProps) {
-  const { publicKey, signTransaction } = useFreighter();
+  const { publicKey, signTransaction } = useWallet();
   const [maintainer, setMaintainer] = useState("");
   const [amount, setAmount] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);

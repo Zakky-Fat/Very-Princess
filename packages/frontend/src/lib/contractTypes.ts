@@ -1,62 +1,31 @@
 /**
  * @file contractTypes.ts
- * @description Shared TypeScript types that mirror the PayoutRegistry Soroban
- * contract's data structures.
- *
- * Keep this file in sync with `packages/contracts/src/lib.rs`. When you add
- * a new field to a contract struct, update the corresponding interface here.
+ * @description Frontend domain types re-exported from `@very-princess/types`
+ * plus UI-specific view models.
  */
 
-// ── On-chain Structures ───────────────────────────────────────────────────────
+export type {
+  Maintainer,
+  Organization as SharedOrganization,
+  OrgId,
+  StellarAddress,
+} from "@very-princess/types";
 
-/** Mirrors the `Organization` contracttype from PayoutRegistry. */
-export interface Organization {
-  /** Short Symbol identifier (up to 9 chars). */
-  id: string;
-  /** Human-readable name. */
-  name: string;
-  /** Stellar address of the organization admin. */
+import type { Organization as SharedOrganization } from "@very-princess/types";
+
+/**
+ * Frontend representation of an on-chain Organization.
+ * Extends `@very-princess/types` Organization with a primary `admin` getter field.
+ */
+export interface Organization extends SharedOrganization {
+  /** Primary administrator (first address in `admins`). */
   admin: string;
-  /** IPFS Content Identifier for extended metadata (Logo, Description). */
-  metadataCid?: string;
 }
-
-/** Mirrors the `Maintainer` contracttype from PayoutRegistry. */
-export interface Maintainer {
-  /** Stellar address of the maintainer. */
-  address: string;
-  /** Symbol ID of the organization this maintainer belongs to. */
-  orgId: string;
-}
-
-// ── UI / Application Types ────────────────────────────────────────────────────
 
 /** Claimable balance for a maintainer, enriched with XLM conversion. */
 export interface MaintainerBalance {
   address: string;
-  /** Raw balance in stroops (as bigint to avoid precision loss). */
   stroops: bigint;
-  /** Human-readable XLM amount string (e.g. "1.2500000"). */
   xlm: string;
-  /** True if this is an optimistic update and hasn't been confirmed yet. */
   isPending?: boolean;
-}
-
-/** Payout allocation payload sent to the backend API. */
-export interface AllocatePayoutPayload {
-  orgId: string;
-  maintainerAddress: string;
-  /** Amount in stroops as a string. */
-  amountStroops: string;
-  /** Org admin's secret key — for demo only. */
-  signerSecret: string;
-}
-
-/** Result returned by the backend /payouts endpoint. */
-export interface AllocatePayoutResult {
-  success: boolean;
-  transactionHash?: string;
-  orgId: string;
-  maintainer: string;
-  amountStroops: string;
 }

@@ -1,33 +1,30 @@
 "use client";
 
 import { useState } from "react";
-import { useFreighter } from "@/hooks/useFreighter";
+import { useWallet } from "@/contexts/WalletContext";
 import { WebhookSettings } from "@/components/WebhookSettings";
 import { ApiKeySettings } from "@/components/ApiKeySettings";
+import { EmailPreferences } from "@/components/EmailPreferences";
 
-/**
- * @file dashboard/settings/page.tsx
- * @description Dashboard settings page for API keys and webhooks.
- */
 export default function DashboardSettingsPage() {
-  const { publicKey } = useFreighter();
-  const [activeTab, setActiveTab] = useState<"api-keys" | "webhooks">("api-keys");
+  const { publicKey } = useWallet();
+  const [activeTab, setActiveTab] = useState<
+    "api-keys" | "webhooks" | "notifications"
+  >("api-keys");
 
   return (
     <div className="space-y-8">
-      {/* ── Header ────────────────────────────────────────────────────────────── */}
       <div>
         <h1 className="text-3xl font-bold text-white">Settings</h1>
         <p className="mt-2 text-white/60">
-          Manage your API keys, webhooks, and other settings
+          Manage your API keys, webhooks, and email notification preferences
         </p>
       </div>
 
-      {/* ── Tabs ──────────────────────────────────────────────────────────────── */}
       <div className="flex gap-4 border-b border-white/10">
         <button
           onClick={() => setActiveTab("api-keys")}
-          className={`px-4 py-3 font-medium border-b-2 transition-all duration-200 ${
+          className={`border-b-2 px-4 py-3 font-medium transition-all duration-200 ${
             activeTab === "api-keys"
               ? "border-stellar-purple text-white"
               : "border-transparent text-white/60 hover:text-white"
@@ -37,7 +34,7 @@ export default function DashboardSettingsPage() {
         </button>
         <button
           onClick={() => setActiveTab("webhooks")}
-          className={`px-4 py-3 font-medium border-b-2 transition-all duration-200 ${
+          className={`border-b-2 px-4 py-3 font-medium transition-all duration-200 ${
             activeTab === "webhooks"
               ? "border-stellar-purple text-white"
               : "border-transparent text-white/60 hover:text-white"
@@ -45,12 +42,21 @@ export default function DashboardSettingsPage() {
         >
           Webhooks
         </button>
+        <button
+          onClick={() => setActiveTab("notifications")}
+          className={`border-b-2 px-4 py-3 font-medium transition-all duration-200 ${
+            activeTab === "notifications"
+              ? "border-stellar-purple text-white"
+              : "border-transparent text-white/60 hover:text-white"
+          }`}
+        >
+          Notifications
+        </button>
       </div>
 
-      {/* ── Tab Content ────────────────────────────────────────────────────────── */}
       <div className="mt-8">
         {!publicKey ? (
-          <div className="rounded-xl bg-white/5 border border-white/10 p-12 text-center">
+          <div className="rounded-xl border border-white/10 bg-white/5 p-12 text-center">
             <p className="text-white/60">
               Connect your wallet to manage organization-specific settings.
             </p>
@@ -68,6 +74,8 @@ export default function DashboardSettingsPage() {
                 <WebhookSettings orgId="" publicKey={publicKey} />
               </div>
             )}
+
+            {activeTab === "notifications" && <EmailPreferences />}
           </>
         )}
       </div>

@@ -21,6 +21,7 @@ export interface Organization {
   id: OrgId;
   name: string;
   admins: StellarAddress[];
+  metadataCid?: string;
 }
 
 /** Maintainer record linking an address to its organisation. */

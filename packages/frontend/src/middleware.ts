@@ -48,9 +48,11 @@ export function middleware(request: NextRequest) {
   }
 
   // Check for JWT cookie (HttpOnly cookie set by backend)
-  const token = request.cookies.get('auth-token')?.value || 
-                request.cookies.get('jwt')?.value ||
-                request.cookies.get('token')?.value;
+  const token =
+    request.cookies.get('auth_token')?.value ||
+    request.cookies.get('auth-token')?.value ||
+    request.cookies.get('jwt')?.value ||
+    request.cookies.get('token')?.value;
 
   // If no token found, redirect to homepage
   if (!token) {

@@ -1,19 +1,19 @@
-/**
- * @file AuthContext.tsx
- * @description React Context provider for authentication state management
- * 
- * This context provides:
- * - Authentication state (isAuthenticated, user, token)
- * - Functions to sign in/out
- * - Integration with SIWS authentication flow
- */
+"use client";
 
-'use client';
-
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { signInWithStellar, storeAuthToken, removeAuthToken, getAuthToken, AuthResponse } from '@/lib/authService';
-
-// ── Type Definitions ───────────────────────────────────────────────────────
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
+import {
+  type AuthResponse,
+  getAuthToken,
+  removeAuthToken,
+  signInWithStellar,
+  storeAuthToken,
+} from "@/lib/authService";
 
 export interface User {
   publicKey: string;
@@ -33,17 +33,26 @@ export interface AuthContextType extends AuthState {
   checkAuth: () => Promise<void>;
 }
 
-// ── Context Creation ───────────────────────────────────────────────────────
-
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// ── Provider Component ─────────────────────────────────────────────────────
-
-interface AuthProviderProps {
-  children: React.ReactNode;
+function decodeJwtPayload(token: string): { publicKey?: string; exp?: number } | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const part = parts[1];
+    if (!part) return null;
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const json =
+      typeof window !== "undefined"
+        ? window.atob(base64)
+        : Buffer.from(base64, "base64").toString("utf8");
+    return JSON.parse(json) as { publicKey?: string; exp?: number };
+  } catch {
+    return null;
+  }
 }
 
-export function AuthProvider({ children }: AuthProviderProps) {
+export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authState, setAuthState] = useState<AuthState>({
     isAuthenticated: false,
     user: null,
@@ -52,17 +61,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     error: null,
   });
 
-  // ── Authentication Functions ─────────────────────────────────────────────
-
   const signIn = useCallback(async () => {
-    setAuthState(prev => ({ ...prev, isLoading: true, error: null }));
-
+    setAuthState((prev) => ({ ...prev, isLoading: true, error: null }));
     try {
       const authResponse: AuthResponse = await signInWithStellar();
-      
-      // Store token and update state
       storeAuthToken(authResponse.token);
-      
       setAuthState({
         isAuthenticated: true,
         user: authResponse.user,
@@ -71,8 +74,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
         error: null,
       });
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Authentication failed';
-      setAuthState(prev => ({
+      const errorMessage =
+        error instanceof Error ? error.message : "Authentication failed";
+      setAuthState((prev) => ({
         ...prev,
         isLoading: false,
         error: errorMessage,
@@ -81,9 +85,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   const signOut = useCallback(() => {
-    // Remove token and reset state
     removeAuthToken();
-    
+    const backendUrl =
+      process.env["NEXT_PUBLIC_BACKEND_URL"] ??
+      process.env["NEXT_PUBLIC_API_URL"] ??
+      "http://localhost:3001";
+    void fetch(`${backendUrl}/api/v1/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+    }).catch(() => {});
+
     setAuthState({
       isAuthenticated: false,
       user: null,
@@ -94,45 +105,23 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   const checkAuth = useCallback(async () => {
-    setAuthState(prev => ({ ...prev, isLoading: true }));
-
-    try {
-      const token = getAuthToken();
-      
-      if (!token) {
-        // No token found, user is not authenticated
-        setAuthState({
-          isAuthenticated: false,
-          user: null,
-          token: null,
-          isLoading: false,
-          error: null,
-        });
-        return;
-      }
-
-      // TODO: Validate token with backend if needed
-      // For now, we'll assume the token is valid if it exists
-      // In a production app, you might want to validate the token
-      // by making a request to a /api/v1/auth/me endpoint
-      
-      // Extract user info from token (this is a simplified approach)
-      // In production, you'd decode the JWT or call a validation endpoint
-      const user: User = {
-        publicKey: 'decoded-from-token', // This would be properly decoded
-      };
-
+    const token = getAuthToken();
+    if (!token) {
       setAuthState({
-        isAuthenticated: true,
-        user,
-        token,
+        isAuthenticated: false,
+        user: null,
+        token: null,
         isLoading: false,
         error: null,
       });
-    } catch (error) {
-      console.error('Error checking authentication:', error);
-      
-      // If there's an error, clear the token and set unauthenticated state
+      return;
+    }
+
+    const payload = decodeJwtPayload(token);
+    if (
+      !payload?.publicKey ||
+      (payload.exp && payload.exp * 1000 < Date.now())
+    ) {
       removeAuthToken();
       setAuthState({
         isAuthenticated: false,
@@ -141,41 +130,37 @@ export function AuthProvider({ children }: AuthProviderProps) {
         isLoading: false,
         error: null,
       });
+      return;
     }
+
+    setAuthState({
+      isAuthenticated: true,
+      user: { publicKey: payload.publicKey },
+      token,
+      isLoading: false,
+      error: null,
+    });
   }, []);
 
-  // ── Initial Auth Check ───────────────────────────────────────────────────
-
   useEffect(() => {
-    checkAuth();
+    void checkAuth();
   }, [checkAuth]);
 
-  // ── Context Value ─────────────────────────────────────────────────────────
-
-  const contextValue: AuthContextType = {
-    ...authState,
-    signIn,
-    signOut,
-    checkAuth,
-  };
-
   return (
-    <AuthContext.Provider value={contextValue}>
+    <AuthContext.Provider
+      value={{ ...authState, signIn, signOut, checkAuth }}
+    >
       {children}
     </AuthContext.Provider>
   );
 }
 
-// ── Hook for Using Auth Context ───────────────────────────────────────────
-
 export function useAuth(): AuthContextType {
   const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
+  if (!context) {
+    throw new Error("useAuth must be used within an AuthProvider");
   }
   return context;
 }
-
-// ── Export Context (for testing) ─────────────────────────────────────────────
 
 export { AuthContext };

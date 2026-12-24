@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { useFreighter } from "@/hooks/useFreighter";
+import { useWallet } from "@/contexts/WalletContext";
 import {
   buildFundOrgTransaction,
   submitSignedTransaction,
 } from "@/lib/sorobanClient";
 
 export function useFundOrg() {
-  const { isConnected, publicKey, signTransaction } = useFreighter();
+  const { isConnected, publicKey, signTransaction } = useWallet();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,7 +17,7 @@ export function useFundOrg() {
       throw new Error("Please connect Freighter first.");
     }
 
-    if (isNaN(amount) || amount <= 0) {
+    if (Number.isNaN(amount) || amount <= 0) {
       throw new Error("Please enter a valid positive amount.");
     }
 
@@ -26,23 +26,23 @@ export function useFundOrg() {
 
     try {
       const stroops = BigInt(Math.floor(amount * 10_000_000));
-
-      // Step 1 — build & simulate the unsigned transaction XDR
-      const unsignedXdr = await buildFundOrgTransaction(orgId, publicKey, stroops);
-
-      // Step 2 — ask Freighter to sign it (user approves in the extension popup)
+      const unsignedXdr = await buildFundOrgTransaction(
+        orgId,
+        publicKey,
+        stroops
+      );
       const signedXdr = await signTransaction(unsignedXdr);
-
-      // Step 3 — broadcast to Soroban RPC and wait for ledger confirmation
       await submitSignedTransaction(signedXdr);
-
-      setIsSubmitting(false);
       return true;
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : "Funding failed. Please try again.";
+      const errorMessage =
+        err instanceof Error
+          ? err.message
+          : "Funding failed. Please try again.";
       setError(errorMessage);
-      setIsSubmitting(false);
       throw new Error(errorMessage);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 

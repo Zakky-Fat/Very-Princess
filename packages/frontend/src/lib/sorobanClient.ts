@@ -62,19 +62,13 @@ class SorobanClient {
 
       // Handle transaction result error
       const returnValue = errorResponse.returnValue;
-      if (returnValue) {
-        // @ts-ignore - _arm is internal to ScVal objects in stellar-sdk
-        if (returnValue._arm === "error") {
-          // @ts-ignore
-          const errorVal = returnValue._value;
-          // @ts-ignore
-          if (errorVal._arm === "contract") {
-            // @ts-ignore
-            const errorCode = errorVal._value as number;
-            const message = PrincessErrorMessage[errorCode as PrincessError];
-            if (message) return message;
-            return `Contract Error: ${errorCode}`;
-          }
+      if (returnValue && returnValue._arm === "error") {
+        const errorVal = returnValue._value;
+        if (errorVal && errorVal._arm === "contract") {
+          const errorCode = errorVal._value as number;
+          const message = PrincessErrorMessage[errorCode as PrincessError];
+          if (message) return message;
+          return `Contract Error: ${errorCode}`;
         }
       }
 
@@ -130,12 +124,22 @@ class SorobanClient {
   public async readOrganization(orgId: string): Promise<Organization> {
     const raw = await this._simulateContractCall("get_org", [orgId]);
     const map = raw as Record<string, unknown>;
-    return {
+    const rawAdmins = map["admins"];
+    const admins = Array.isArray(rawAdmins)
+      ? rawAdmins.map((a) => String(a))
+      : map["admin"]
+        ? [String(map["admin"])]
+        : [];
+    const org: Organization = {
       id: String(map["id"]),
       name: String(map["name"]),
-      admin: String(map["admin"]),
-      metadataCid: map["metadata_cid"] ? String(map["metadata_cid"]) : undefined,
+      admins,
+      admin: admins[0] ?? "",
     };
+    if (map["metadata_cid"]) {
+      org.metadataCid = String(map["metadata_cid"]);
+    }
+    return org;
   }
 
   public async readMaintainers(orgId: string): Promise<string[]> {
@@ -248,7 +252,9 @@ class SorobanClient {
       networkPassphrase: NETWORK_PASSPHRASE,
     })
       .addOperation(
-        contract.call("allocate_payout",
+        contract.call(
+          "allocate_payout",
+          nativeToScVal(adminAddress, { type: "address" }),
           nativeToScVal(orgId, { type: "symbol" }),
           nativeToScVal(maintainerAddress, { type: "address" }),
           nativeToScVal(amountStroops, { type: "i128" }),
@@ -280,7 +286,9 @@ class SorobanClient {
       networkPassphrase: NETWORK_PASSPHRASE,
     })
       .addOperation(
-        contract.call("update_org_metadata",
+        contract.call(
+          "update_org_metadata",
+          nativeToScVal(adminAddress, { type: "address" }),
           nativeToScVal(orgId, { type: "symbol" }),
           nativeToScVal(metadataCid, { type: "string" })
         )

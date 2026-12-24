@@ -1,12 +1,11 @@
-// Set-Content -LiteralPath "C:\Users\ADMIN\OneDrive\Desktop\profile\very-princess\packages\frontend\src\app\profile\[address]\page.tsx" -Value @'
-// /**
-//  * @file profile/[address]/page.tsx
-//  * @description Public profile page for any wallet address interacting with
-//  * the PayoutRegistry. Shows total XLM earned, contributing orgs, and a
-//  * full payout timeline. URL is easily shareable - no wallet required.
-//  *
-//  * Route: /profile/[address]
-//  */
+/**
+ * @file profile/[address]/page.tsx
+ * @description Public profile page for any wallet address interacting with
+ * the PayoutRegistry. Shows total XLM earned, contributing orgs, and a
+ * full payout timeline.
+ *
+ * Route: /profile/[address]
+ */
 
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -184,12 +183,12 @@ export default async function ProfilePage({
                       {formatDate(payout.ledgerClosedAt)} - Ledger #{payout.ledger}
                     </p>
                   </div>
-                 <a> 
-            href={'https://stellar.expert/explorer/testnet/tx/' + payout.txHash}
+                  <a
+                    href={`https://stellar.expert/explorer/testnet/tx/${payout.txHash}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-xs text-gray-500 hover:text-indigo-400 transition-colors"
-                  
+                  >
                     {shortAddress(payout.txHash)}
                   </a>
                 </div>

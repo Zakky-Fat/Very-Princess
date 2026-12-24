@@ -21,7 +21,10 @@ interface CacheEntry<T> {
 }
 
 let globalStatsCache: CacheEntry<Awaited<ReturnType<typeof statsController.getGlobalStats>>> | null = null;
-let tvlCache: CacheEntry<Awaited<ReturnType<typeof statsController.getTVL>>> | null = null;
+const tvlCache: Record<"full" | "short", CacheEntry<Awaited<ReturnType<typeof statsController.getTVL>>> | null> = {
+  full: null,
+  short: null,
+};
 const CACHE_TTL_MS = 60 * 1000; // 1 minute
 
 // --- Route Plugin ------------------------------------------------------
@@ -102,15 +105,16 @@ export const statsRoutes: FastifyPluginAsync = async (fastify) => {
     },
     async (request, reply) => {
       const now = Date.now();
-      const format = (request.query as { format?: string }).format ?? "full";
+      const rawFormat = (request.query as { format?: string }).format;
+      const format: "full" | "short" = rawFormat === "short" ? "short" : "full";
 
-      // Cache is per-format, so we check if format matches
-      if (tvlCache && now < tvlCache.expiresAt) {
-        return reply.send(tvlCache.data);
+      const cachedEntry = tvlCache[format];
+      if (cachedEntry && now < cachedEntry.expiresAt) {
+        return reply.send(cachedEntry.data);
       }
 
-      const data = await statsController.getTVL(format as "full" | "short");
-      tvlCache = { data, expiresAt: now + CACHE_TTL_MS };
+      const data = await statsController.getTVL(format);
+      tvlCache[format] = { data, expiresAt: now + CACHE_TTL_MS };
 
       return reply.send(data);
     }

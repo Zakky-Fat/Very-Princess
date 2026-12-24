@@ -1,31 +1,32 @@
 import { organizationRepository } from "../repositories/OrganizationRepository.js";
-import { stellarService } from "../services/stellarService.js";
-import { redis } from "../services/cache.js";
+import { stellarService } from "./stellarService.js";
+import { safeGet, safeSet } from "./cache.js";
 import type { PaginatedOrgsResponse } from "@very-princess/types";
 import { ipfsService } from "./ipfsService.js";
 
 export type { PaginatedOrgsResponse };
 
 export class OrganizationService {
-  async getOrganizations(page: number, limit: number, search?: string): Promise<PaginatedOrgsResponse> {
+  async getOrganizations(
+    page: number,
+    limit: number,
+    search?: string
+  ): Promise<PaginatedOrgsResponse> {
     const skip = (page - 1) * limit;
-    const cacheKey = `orgs:page:${page}:limit:${limit}:search:${search || ''}`;
+    const cacheKey = `orgs:page:${page}:limit:${limit}:search:${search || ""}`;
 
-    // 1. Try cache if it's the first page
     if (page === 1) {
-      const cached = await redis.get(cacheKey);
+      const cached = await safeGet(cacheKey);
       if (cached) {
-        return JSON.parse(cached);
+        return JSON.parse(cached) as PaginatedOrgsResponse;
       }
     }
 
-    // 2. Fetch from Repo
     const [orgs, totalCount] = await Promise.all([
       organizationRepository.findMany(skip, limit, search),
       organizationRepository.count(search),
     ]);
 
-    // 3. Fetch public budgets for each organization
     const orgsWithBudget = await Promise.all(
       orgs.map(async (org) => {
         try {
@@ -36,8 +37,7 @@ export class OrganizationService {
             admin: org.admin,
             publicBudget: budget.toString(),
           };
-        } catch (error) {
-          // If budget fetch fails, return org without budget
+        } catch {
           return {
             id: org.id,
             name: org.name,
@@ -57,41 +57,38 @@ export class OrganizationService {
       },
     };
 
-    // 4. Cache the first page for 5 minutes
     if (page === 1) {
-      await redis.set(cacheKey, JSON.stringify(response), "EX", 300);
+      await safeSet(cacheKey, JSON.stringify(response), 300);
     }
 
     return response;
   }
 
-  async registerOrganization(
+  /**
+   * Builds an unsigned XDR transaction to register a new organization on-chain.
+   * Signing happens client-side via Freighter.
+   */
+  async prepareRegisterOrganization(
     id: string,
     name: string,
-    admin: string,
-    signerSecret: string
-  ) {
-    const result = await stellarService.registerOrg(id, name, admin, signerSecret);
-    
-    // Index in Repo for pagination
-    if (result.success) {
-      await organizationRepository.upsert(id, name, admin);
-
-      // Invalidate the first page cache
-      const cacheKey = "orgs:page:1:limit:10";
-      await redis.del(cacheKey);
-    }
-
-    return result;
+    admin: string
+  ): Promise<{ transactionXdr: string }> {
+    const transactionXdr = await stellarService.createRegisterOrgTransaction(
+      id,
+      name,
+      admin
+    );
+    return { transactionXdr };
   }
 
   async getOrganization(orgId: string) {
     const org = await stellarService.readOrganization(orgId);
     return {
-      id: String(org["id"]),
-      name: String(org["name"]),
-      admin: String(org["admin"]),
-      metadataCid: org["metadata_cid"] ? String(org["metadata_cid"]) : undefined,
+      id: org.id,
+      name: org.name,
+      admin: org.admin,
+      admins: org.admins,
+      metadataCid: org.metadataCid,
     };
   }
 
@@ -109,9 +106,6 @@ export class OrganizationService {
     };
   }
 
-  /**
-   * Uploads organization metadata (logo and description) to IPFS.
-   */
   async uploadMetadata(
     name: string,
     description: string,

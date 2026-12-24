@@ -1,253 +1,336 @@
-/**
- * @file WalletContext.tsx
- * @description React Context provider for Freighter wallet integration
- * 
- * This context provides:
- * - Wallet connection state (public key, network, connection status)
- * - Functions to connect/disconnect wallet
- * - Network change monitoring
- * - Global wallet state management across the app
- */
+"use client";
 
-'use client';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
+import {
+  getNetwork,
+  getPublicKey,
+  isAllowed,
+  isConnected as freighterIsConnected,
+  setAllowed,
+  signBlob,
+  signTransaction as freighterSignTransaction,
+} from "@stellar/freighter-api";
+import { toast } from "sonner";
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { freighterApi } from '@stellar/freighter-api';
-
-// ── Type Definitions ───────────────────────────────────────────────────────
-
-export type NetworkType = 'public' | 'testnet';
+export type NetworkType = "public" | "testnet";
 
 export interface WalletState {
+  isInitialized: boolean;
+  isInstalled: boolean;
   publicKey: string | null;
   network: NetworkType;
   isConnected: boolean;
   isConnecting: boolean;
+  isSigning: boolean;
   error: string | null;
 }
 
 export interface WalletContextType extends WalletState {
+  isLoading: boolean;
+  connect: () => Promise<void>;
   connectWallet: () => Promise<void>;
+  disconnect: () => void;
   disconnectWallet: () => void;
   checkConnection: () => Promise<void>;
   signTransaction: (transactionXdr: string) => Promise<string>;
-  isLoading: boolean;
+  signAuthMessage: (message: string) => Promise<string>;
+  claimPayout: (orgId?: string) => Promise<{ success: boolean; transactionHash?: string }>;
 }
 
-// ── Context Creation ───────────────────────────────────────────────────────
+const BACKEND_URL =
+  process.env["NEXT_PUBLIC_BACKEND_URL"] ??
+  process.env["NEXT_PUBLIC_API_URL"] ??
+  "http://localhost:3001";
 
 const WalletContext = createContext<WalletContextType | undefined>(undefined);
 
-// ── Helper Functions ───────────────────────────────────────────────────────
-
-const getNetworkFromFreighter = async (): Promise<NetworkType> => {
+async function detectNetwork(): Promise<NetworkType> {
   try {
-    const { network } = await freighterApi.getNetwork();
-    return network === 'PUBLIC' ? 'public' : 'testnet';
-  } catch (error) {
-    console.warn('Failed to get network from Freighter:', error);
-    return 'testnet'; // Default to testnet
+    const net = await getNetwork();
+    return net === "PUBLIC" ? "public" : "testnet";
+  } catch {
+    return "testnet";
   }
-};
-
-const getPublicKeyFromFreighter = async (): Promise<string | null> => {
-  try {
-    const { address } = await freighterApi.getAddress();
-    return address;
-  } catch (error) {
-    console.warn('Failed to get public key from Freighter:', error);
-    return null;
-  }
-};
-
-// ── Provider Component ─────────────────────────────────────────────────────
-
-interface WalletProviderProps {
-  children: React.ReactNode;
 }
 
-export function WalletProvider({ children }: WalletProviderProps) {
-  const [walletState, setWalletState] = useState<WalletState>({
+export function WalletProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<WalletState>({
+    isInitialized: false,
+    isInstalled: false,
     publicKey: null,
-    network: 'testnet',
+    network: "testnet",
     isConnected: false,
     isConnecting: false,
+    isSigning: false,
     error: null,
   });
 
-  // ── Wallet Connection Functions ───────────────────────────────────────────
-
-  const connectWallet = useCallback(async () => {
-    setWalletState(prev => ({ ...prev, isConnecting: true, error: null }));
-
-    try {
-      // Check if Freighter is installed
-      const isInstalled = await freighterApi.isFreighterInstalled();
-      if (!isInstalled) {
-        throw new Error('Freighter wallet is not installed. Please install it to continue.');
-      }
-
-      // Get public key
-      const publicKey = await getPublicKeyFromFreighter();
-      if (!publicKey) {
-        throw new Error('Failed to get public key from Freighter wallet.');
-      }
-
-      // Get current network
-      const network = await getNetworkFromFreighter();
-
-      setWalletState({
-        publicKey,
-        network,
-        isConnected: true,
-        isConnecting: false,
-        error: null,
-      });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to connect wallet';
-      setWalletState(prev => ({
-        ...prev,
-        isConnecting: false,
-        error: errorMessage,
-      }));
-    }
-  }, []);
-
-  const disconnectWallet = useCallback(() => {
-    setWalletState({
-      publicKey: null,
-      network: 'testnet',
-      isConnected: false,
-      isConnecting: false,
-      error: null,
-    });
-  }, []);
-
-  const signTransaction = useCallback(async (transactionXdr: string): Promise<string> => {
-    if (!walletState.isConnected || !walletState.publicKey) {
-      throw new Error('Wallet is not connected. Call connectWallet() first.');
-    }
-
-    setWalletState(prev => ({ ...prev, isConnecting: true, error: null }));
-
-    try {
-      const signedTxXdr = await freighterApi.signTransaction(transactionXdr, {
-        network: walletState.network === 'public' ? 'PUBLIC' : 'TESTNET',
-        networkPassphrase: 
-          walletState.network === 'public' 
-            ? 'Public Global Stellar Network ; September 2015'
-            : 'Test SDF Network ; September 2015',
-      });
-
-      if (!signedTxXdr) {
-        throw new Error('Transaction signing was rejected or failed.');
-      }
-
-      return signedTxXdr;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Transaction signing failed';
-      setWalletState(prev => ({ ...prev, error: errorMessage }));
-      throw new Error(errorMessage);
-    } finally {
-      setWalletState(prev => ({ ...prev, isConnecting: false }));
-    }
-  }, [walletState.isConnected, walletState.publicKey, walletState.network]);
-
   const checkConnection = useCallback(async () => {
     try {
-      const isInstalled = await freighterApi.isFreighterInstalled();
-      if (!isInstalled) {
-        setWalletState(prev => ({
+      const installed = await freighterIsConnected();
+      if (!installed) {
+        setState((prev) => ({
           ...prev,
+          isInitialized: true,
+          isInstalled: false,
           isConnected: false,
           publicKey: null,
-          error: 'Freighter wallet is not installed',
         }));
         return;
       }
 
-      const publicKey = await getPublicKeyFromFreighter();
-      const network = await getNetworkFromFreighter();
-
-      if (publicKey) {
-        setWalletState({
-          publicKey,
-          network,
-          isConnected: true,
-          isConnecting: false,
-          error: null,
-        });
-      } else {
-        setWalletState(prev => ({
+      const allowed = await isAllowed();
+      if (allowed) {
+        const pk = await getPublicKey();
+        const network = await detectNetwork();
+        setState((prev) => ({
           ...prev,
+          isInitialized: true,
+          isInstalled: true,
+          isConnected: Boolean(pk),
+          publicKey: pk || null,
+          network,
+          error: null,
+        }));
+      } else {
+        setState((prev) => ({
+          ...prev,
+          isInitialized: true,
+          isInstalled: true,
           isConnected: false,
           publicKey: null,
           error: null,
         }));
       }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to check wallet connection';
-      setWalletState(prev => ({
+    } catch {
+      setState((prev) => ({
         ...prev,
+        isInitialized: true,
+        isInstalled: false,
         isConnected: false,
         publicKey: null,
-        error: errorMessage,
       }));
     }
   }, []);
 
-  // ── Network Change Monitoring ─────────────────────────────────────────────
-
   useEffect(() => {
-    if (!walletState.isConnected) return;
-
-    const handleNetworkChange = async () => {
-      const newNetwork = await getNetworkFromFreighter();
-      setWalletState(prev => ({ ...prev, network: newNetwork }));
-    };
-
-    // Listen for network changes from Freighter
-    const unsubscribe = freighterApi.onNetworkChange?.(handleNetworkChange);
-
-    return () => {
-      unsubscribe?.();
-    };
-  }, [walletState.isConnected]);
-
-  // ── Initial Connection Check ─────────────────────────────────────────────
-
-  useEffect(() => {
-    checkConnection();
+    void checkConnection();
   }, [checkConnection]);
 
-  // ── Context Value ─────────────────────────────────────────────────────────
+  const connect = useCallback(async () => {
+    setState((prev) => ({ ...prev, isConnecting: true, error: null }));
 
-  const contextValue: WalletContextType = {
-    ...walletState,
-    connectWallet,
-    disconnectWallet,
+    try {
+      const installed = await freighterIsConnected();
+      if (!installed) {
+        throw new Error(
+          "Freighter wallet is not installed. Get it at freighter.app"
+        );
+      }
+
+      await setAllowed();
+      const pk = await getPublicKey();
+      if (!pk) {
+        throw new Error("Failed to retrieve public key from Freighter.");
+      }
+
+      const network = await detectNetwork();
+      setState((prev) => ({
+        ...prev,
+        isInstalled: true,
+        isConnected: true,
+        isConnecting: false,
+        publicKey: pk,
+        network,
+        error: null,
+      }));
+      toast.success("Wallet connected!");
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to connect wallet";
+      setState((prev) => ({
+        ...prev,
+        isConnecting: false,
+        isConnected: false,
+        publicKey: null,
+        error: message,
+      }));
+      toast.error(message);
+    }
+  }, []);
+
+  const disconnect = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      isConnected: false,
+      publicKey: null,
+      error: null,
+    }));
+    toast.success("Wallet disconnected");
+  }, []);
+
+  const signTransaction = useCallback(
+    async (transactionXdr: string): Promise<string> => {
+      if (!state.isConnected || !state.publicKey) {
+        throw new Error("Wallet is not connected. Connect Freighter first.");
+      }
+
+      setState((prev) => ({ ...prev, isSigning: true, error: null }));
+      try {
+        const signedXdr = await freighterSignTransaction(transactionXdr, {
+          network: state.network === "public" ? "PUBLIC" : "TESTNET",
+          networkPassphrase:
+            process.env["NEXT_PUBLIC_NETWORK_PASSPHRASE"] ??
+            (state.network === "public"
+              ? "Public Global Stellar Network ; September 2015"
+              : "Test SDF Network ; September 2015"),
+          accountToSign: state.publicKey,
+        });
+
+        if (!signedXdr) {
+          throw new Error("Transaction signing was rejected or failed.");
+        }
+        return signedXdr;
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Transaction signing failed";
+        setState((prev) => ({ ...prev, error: message }));
+        throw new Error(message);
+      } finally {
+        setState((prev) => ({ ...prev, isSigning: false }));
+      }
+    },
+    [state.isConnected, state.publicKey, state.network]
+  );
+
+  const signAuthMessage = useCallback(
+    async (message: string): Promise<string> => {
+      if (!state.isConnected || !state.publicKey) {
+        throw new Error("Wallet is not connected. Connect Freighter first.");
+      }
+
+      setState((prev) => ({ ...prev, isSigning: true, error: null }));
+      try {
+        const base64Blob =
+          typeof window !== "undefined"
+            ? window.btoa(unescape(encodeURIComponent(message)))
+            : Buffer.from(message, "utf8").toString("base64");
+
+        const signature = await signBlob(base64Blob, {
+          accountToSign: state.publicKey,
+        });
+
+        if (!signature) {
+          throw new Error("Message signing was rejected or failed.");
+        }
+        return signature;
+      } catch (err) {
+        const messageText =
+          err instanceof Error ? err.message : "Message signing failed";
+        setState((prev) => ({ ...prev, error: messageText }));
+        throw new Error(messageText);
+      } finally {
+        setState((prev) => ({ ...prev, isSigning: false }));
+      }
+    },
+    [state.isConnected, state.publicKey]
+  );
+
+  const claimPayout = useCallback(
+    async (_orgId?: string) => {
+      if (!state.isConnected || !state.publicKey) {
+        throw new Error("Wallet is not connected. Connect Freighter first.");
+      }
+
+      setState((prev) => ({ ...prev, isSigning: true, error: null }));
+      try {
+        const prepRes = await fetch(`${BACKEND_URL}/api/v1/contract/claim`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ maintainerAddress: state.publicKey }),
+        });
+
+        if (!prepRes.ok) {
+          const errData = (await prepRes.json().catch(() => ({}))) as {
+            message?: string;
+          };
+          throw new Error(
+            errData.message || "Failed to prepare claim transaction"
+          );
+        }
+
+        const { transactionXdr } = (await prepRes.json()) as {
+          transactionXdr: string;
+        };
+        const signedTransaction = await signTransaction(transactionXdr);
+
+        const submitRes = await fetch(`${BACKEND_URL}/api/v1/contract/submit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ signedTransaction }),
+        });
+
+        if (!submitRes.ok) {
+          const errData = (await submitRes.json().catch(() => ({}))) as {
+            message?: string;
+          };
+          throw new Error(
+            errData.message || "Failed to submit claim transaction"
+          );
+        }
+
+        const result = (await submitRes.json()) as {
+          success: boolean;
+          transactionHash?: string;
+        };
+        toast.success(
+          result.transactionHash
+            ? `Payout claimed! Tx: ${result.transactionHash.slice(0, 10)}...`
+            : "Payout claimed successfully!"
+        );
+        return result;
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Failed to claim payout";
+        toast.error(message);
+        throw err;
+      } finally {
+        setState((prev) => ({ ...prev, isSigning: false }));
+      }
+    },
+    [state.isConnected, state.publicKey, signTransaction]
+  );
+
+  const value: WalletContextType = {
+    ...state,
+    isLoading: state.isConnecting,
+    connect,
+    connectWallet: connect,
+    disconnect,
+    disconnectWallet: disconnect,
     checkConnection,
     signTransaction,
-    isLoading: walletState.isConnecting,
+    signAuthMessage,
+    claimPayout,
   };
 
   return (
-    <WalletContext.Provider value={contextValue}>
-      {children}
-    </WalletContext.Provider>
+    <WalletContext.Provider value={value}>{children}</WalletContext.Provider>
   );
 }
 
-// ── Hook for Using Wallet Context ───────────────────────────────────────────
-
 export function useWallet(): WalletContextType {
   const context = useContext(WalletContext);
-  if (context === undefined) {
-    throw new Error('useWallet must be used within a WalletProvider');
+  if (!context) {
+    throw new Error("useWallet must be used within a WalletProvider");
   }
   return context;
 }
-
-// ── Export Context (for testing) ─────────────────────────────────────────────
 
 export { WalletContext };

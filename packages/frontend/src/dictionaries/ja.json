@@ -13,6 +13,7 @@
   },
   "navigation": {
     "dashboard": "ダッシュボード",
+    "leaderboard": "リーダーボード",
     "github": "GitHubで見る",
     "stellar_network": "ステラーネットワーク",
     "drips": "Drips"
@@ -67,6 +68,18 @@
     "status": "ステータス",
     "actions": "アクション"
   },
+  "settings": {
+    "email_preferences": "メール通知設定",
+    "email_description": "組織があなたのウォレットに支払いを配分した際に即座に通知を受け取ります。",
+    "email_label": "メールアドレス",
+    "email_placeholder": "maintainer@example.com",
+    "save_email": "保存して登録",
+    "saving": "確認・保存中...",
+    "remove_email": "メールを削除",
+    "verify_ownership": "所有権の確認が必要です",
+    "verify_description": "スパム防止のため、メールアドレスを保存する前にウォレットでメッセージに署名してください。",
+    "opted_in": "現在、メール通知に登録されています。"
+  },
   "wallet": {
     "connect": "ウォレット接続",
     "connecting": "接続中...",
@@ -80,5 +93,16 @@
     "english": "English",
     "spanish": "Español",
     "japanese": "日本語"
+  },
+  "leaderboard": {
+    "title": "メンテナーリーダーボード",
+    "description": "エコシステム全体で最も活発で収益の高いメンテナーを紹介します。",
+    "rank": "順位",
+    "maintainer": "メンテナー",
+    "earnings": "累計収益",
+    "orgs_assisted": "支援組織数",
+    "copy_address": "アドレスをコピー",
+    "address_copied": "コピーしました！",
+    "total_payouts": "支払い合計"
   }
 }

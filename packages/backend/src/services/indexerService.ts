@@ -8,7 +8,7 @@
  */
 
 import * as cron from 'node-cron';
-import { RPC_URL, CONTRACT_ID, DEPLOYMENT_LEDGER } from '../config/env.js';
+import { CONTRACT_ID, DEPLOYMENT_LEDGER } from '../config/env.js';
 import { stellarService } from './stellarService.js';
 import { prisma } from './db.js';
 import { emitSSEEvent } from '../routes/events.js';
@@ -30,16 +30,13 @@ import {
  * The event ID format is typically "{ledger}-{eventIndex}" or the pagingToken contains this info.
  */
 function extractEventIndex(rawEvent: RawSorobanEvent): number {
-  // The pagingToken or id field often contains the event index
-  // Format varies by RPC version, but we can parse from the id field
   if (rawEvent.id) {
     const parts = rawEvent.id.split('-');
-    if (parts.length > 1) {
-      return parseInt(parts[parts.length - 1], 10);
+    const lastPart = parts[parts.length - 1];
+    if (parts.length > 1 && lastPart) {
+      return parseInt(lastPart, 10);
     }
   }
-  // Fallback: use a hash of the event data to generate a consistent index
-  // This ensures the same event always gets the same index
   const hash = rawEvent.txHash + rawEvent.ledger.toString();
   return parseInt(hash.slice(-8), 16) % 10000;
 }
@@ -104,17 +101,6 @@ export class IndexerService {
   }
 
   /**
-   * Update the last processed ledger in the database
-   */
-  private async updateCursor(ledger: number): Promise<void> {
-    await prisma.indexerState.upsert({
-      where: { id: this.CURSOR_ID },
-      update: { lastProcessedLedger: ledger },
-      create: { id: this.CURSOR_ID, lastProcessedLedger: ledger },
-    });
-  }
-
-  /**
    * Sync blockchain data by fetching the latest contract state
    */
   private async syncBlockchainData(): Promise<void> {
@@ -136,13 +122,27 @@ export class IndexerService {
         console.log(`Processing ${eventsResponse.events.length} new events...`);
 
         // Process each event with idempotent database writes
-        const processedEvents: Array<{ event: ContractEvent; eventIndex: number }> = [];
-
         for (let i = 0; i < eventsResponse.events.length; i++) {
           const rawEvent = eventsResponse.events[i];
           try {
+            if (!rawEvent) continue;
             // Decode the Base64-encoded XDR event data
-            const decodedEvent = decodeSorobanEvent(rawEvent as RawSorobanEvent);
+            const normalizedRaw: RawSorobanEvent = {
+              ledger: rawEvent.ledger,
+              ledgerClosedAt: rawEvent.ledgerClosedAt,
+              txHash: rawEvent.txHash,
+              id: rawEvent.id,
+              pagingToken: rawEvent.pagingToken,
+              topic: rawEvent.topic.map((t) =>
+                typeof t === "string" ? t : t.toXDR("base64")
+              ),
+              value:
+                typeof rawEvent.value === "string"
+                  ? rawEvent.value
+                  : rawEvent.value.toXDR("base64"),
+            };
+            const decodedEvent = decodeSorobanEvent(normalizedRaw);
+            void extractEventIndex(normalizedRaw);
 
             // Parse into contract-specific event type
             const contractEvent = parseContractEvent(decodedEvent);
@@ -154,7 +154,6 @@ export class IndexerService {
 
             // Extract event index for unique composite key
             const eventIndex = i; // Use array index as event index within this batch
-            processedEvents.push({ event: contractEvent, eventIndex });
 
             console.log(`Processing event: ${contractEvent.eventName}`);
 

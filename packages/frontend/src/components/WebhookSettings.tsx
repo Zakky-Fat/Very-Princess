@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { getAuthHeader } from "@/lib/authService";
 
 interface WebhookDelivery {
   id: string;
@@ -23,7 +24,7 @@ interface Props {
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
 
-export function WebhookSettings({ orgId, publicKey }: Props) {
+export function WebhookSettings({ orgId }: Props) {
   const [url, setUrl] = useState("");
   const [config, setConfig] = useState<WebhookConfig | null>(null);
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
@@ -33,10 +34,12 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
 
-  const fetchConfig = async () => {
+  const fetchConfig = useCallback(async () => {
+    if (!orgId) return;
     try {
       const res = await fetch(`${BACKEND_URL}/api/org/${orgId}/webhook`, {
-        headers: { Authorization: `Bearer ${publicKey}` },
+        headers: { ...getAuthHeader() },
+        credentials: "include",
       });
       if (res.ok) {
         const data = await res.json();
@@ -46,12 +49,14 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
     } catch (err) {
       console.error("Failed to fetch webhook config", err);
     }
-  };
+  }, [orgId]);
 
-  const fetchDeliveries = async () => {
+  const fetchDeliveries = useCallback(async () => {
+    if (!orgId) return;
     try {
       const res = await fetch(`${BACKEND_URL}/api/org/${orgId}/webhook/deliveries`, {
-        headers: { Authorization: `Bearer ${publicKey}` },
+        headers: { ...getAuthHeader() },
+        credentials: "include",
       });
       if (res.ok) {
         setDeliveries(await res.json());
@@ -59,12 +64,12 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
     } catch (err) {
       console.error("Failed to fetch deliveries", err);
     }
-  };
+  }, [orgId]);
 
   useEffect(() => {
-    fetchConfig();
-    fetchDeliveries();
-  }, [orgId]);
+    void fetchConfig();
+    void fetchDeliveries();
+  }, [fetchConfig, fetchDeliveries]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,8 +80,9 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${publicKey}`,
+          ...getAuthHeader(),
         },
+        credentials: "include",
         body: JSON.stringify({ url }),
       });
       if (res.ok) {
@@ -85,7 +91,7 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
         const data = await res.json();
         setError(data.message || "Failed to update webhook");
       }
-    } catch (err) {
+    } catch {
       setError("Network error. Please try again.");
     } finally {
       setIsSaving(false);
@@ -95,7 +101,8 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
   const handleReveal = async () => {
     try {
       const res = await fetch(`${BACKEND_URL}/api/org/${orgId}/webhook/reveal`, {
-        headers: { Authorization: `Bearer ${publicKey}` },
+        headers: { ...getAuthHeader() },
+        credentials: "include",
       });
       if (res.ok) {
         const data = await res.json();
@@ -112,12 +119,13 @@ export function WebhookSettings({ orgId, publicKey }: Props) {
     try {
       const res = await fetch(`${BACKEND_URL}/api/org/${orgId}/webhook/test`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${publicKey}` },
+        headers: { ...getAuthHeader() },
+        credentials: "include",
       });
       const data = await res.json();
       setTestResult(data);
-      fetchDeliveries();
-    } catch (err) {
+      void fetchDeliveries();
+    } catch {
       setError("Test failed");
     } finally {
       setIsTesting(false);

@@ -1,45 +1,24 @@
 /**
  * @file api.ts
- * @description Backend API client for very-princess.
+ * @description Backend REST API client for very-princess.
  */
 
-const BACKEND_URL = process.env["NEXT_PUBLIC_BACKEND_URL"] ?? "http://localhost:3001/api";
+import type { PaginatedOrgsResponse } from "@very-princess/types";
 
-export interface Org {
-  id: string;
-  name: string;
-  admin: string;
-  publicBudget?: string; // Total public budget available in stroops
-}
+const BACKEND_ORIGIN =
+  process.env["NEXT_PUBLIC_BACKEND_URL"] ??
+  process.env["NEXT_PUBLIC_API_URL"] ??
+  "http://localhost:3001";
 
-export interface PaginatedResponse<T> {
+const API_BASE = BACKEND_ORIGIN.endsWith("/api")
+  ? BACKEND_ORIGIN
+  : `${BACKEND_ORIGIN}/api`;
+
+export type Org = PaginatedOrgsResponse["data"][number];
+export type PaginatedResponse<T> = {
   data: T[];
-  meta: {
-    totalPages: number;
-    currentPage: number;
-    totalCount: number;
-  };
-}
-
-/**
- * Fetch a paginated list of organizations from the backend.
- */
-export async function fetchOrganizations(page: number = 1, limit: number = 10, search?: string): Promise<PaginatedResponse<Org>> {
-  const params = new URLSearchParams({
-    page: page.toString(),
-    limit: limit.toString(),
-  });
-  
-  if (search) {
-    params.append('search', search);
-  }
-  
-  const response = await fetch(`${BACKEND_URL}/v1/contract/orgs?${params}`);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch organizations: ${response.statusText}`);
-  }
-  return response.json();
-}
+  meta: PaginatedOrgsResponse["meta"];
+};
 
 export interface TopMaintainer {
   address: string;
@@ -48,34 +27,80 @@ export interface TopMaintainer {
   organizationsAssisted: number;
 }
 
-/**
- * Fetch top maintainers from the backend.
- */
+export async function fetchOrganizations(
+  page = 1,
+  limit = 10,
+  search?: string
+): Promise<PaginatedOrgsResponse> {
+  const params = new URLSearchParams({
+    page: page.toString(),
+    limit: limit.toString(),
+  });
+
+  if (search) {
+    params.append("search", search);
+  }
+
+  const response = await fetch(`${API_BASE}/v1/contract/orgs?${params}`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch organizations: ${response.statusText}`);
+  }
+  return response.json() as Promise<PaginatedOrgsResponse>;
+}
+
 export async function fetchTopMaintainers(): Promise<TopMaintainer[]> {
-  const response = await fetch(`${BACKEND_URL}/stats/top-maintainers`);
+  const response = await fetch(`${API_BASE}/stats/top-maintainers`);
   if (!response.ok) {
     throw new Error(`Failed to fetch leaderboard: ${response.statusText}`);
   }
-  return response.json();
+  return response.json() as Promise<TopMaintainer[]>;
 }
 
 /**
- * Register a new organization.
+ * Prepares an unsigned `register_org` Soroban transaction XDR on the backend.
+ * The returned XDR is signed client-side with Freighter and submitted via `submitSignedXdr`.
  */
-export async function registerOrganization(
+export async function prepareRegisterOrganization(
   id: string,
   name: string,
-  admin: string,
-  signerSecret: string
-): Promise<{ success: boolean; transactionHash?: string }> {
-  const response = await fetch(`${BACKEND_URL}/v1/contract/orgs`, {
+  admin: string
+): Promise<{ transactionXdr: string }> {
+  const response = await fetch(`${API_BASE}/v1/contract/orgs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, name, admin, signerSecret }),
+    body: JSON.stringify({ id, name, admin }),
   });
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: response.statusText }));
-    throw new Error(errorData.message || `Failed to register organization: ${response.statusText}`);
+    const errorData = (await response.json().catch(() => ({}))) as {
+      message?: string;
+    };
+    throw new Error(
+      errorData.message ||
+        `Failed to prepare organization registration: ${response.statusText}`
+    );
   }
-  return response.json();
+  return response.json() as Promise<{ transactionXdr: string }>;
+}
+
+export async function submitSignedXdr(
+  signedTransaction: string
+): Promise<{ success: boolean; transactionHash?: string }> {
+  const response = await fetch(`${API_BASE}/v1/contract/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ signedTransaction }),
+  });
+  if (!response.ok) {
+    const errorData = (await response.json().catch(() => ({}))) as {
+      message?: string;
+    };
+    throw new Error(
+      errorData.message ||
+        `Failed to submit signed transaction: ${response.statusText}`
+    );
+  }
+  return response.json() as Promise<{
+    success: boolean;
+    transactionHash?: string;
+  }>;
 }

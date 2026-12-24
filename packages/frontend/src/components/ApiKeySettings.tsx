@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { getAuthHeader } from "@/lib/authService";
 
 interface ApiKey {
   id: string;
@@ -24,7 +25,7 @@ interface Props {
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
 
-export function ApiKeySettings({ orgId, publicKey }: Props) {
+export function ApiKeySettings({ orgId }: Props) {
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRevoking, setIsRevoking] = useState<string | null>(null);
@@ -37,10 +38,12 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const fetchApiKeys = async () => {
+  const fetchApiKeys = useCallback(async () => {
+    if (!orgId) return;
     try {
       const res = await fetch(`${BACKEND_URL}/api/org/${orgId}/api-keys`, {
-        headers: { Authorization: `Bearer ${publicKey}` },
+        headers: { ...getAuthHeader() },
+        credentials: "include",
       });
       if (res.ok) {
         const data = await res.json();
@@ -49,11 +52,11 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
     } catch (err) {
       console.error("Failed to fetch API keys", err);
     }
-  };
+  }, [orgId]);
 
   useEffect(() => {
-    fetchApiKeys();
-  }, [orgId]);
+    void fetchApiKeys();
+  }, [fetchApiKeys]);
 
   const handleGenerateKey = async () => {
     setIsGenerating(true);
@@ -64,8 +67,9 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${publicKey}`,
+          ...getAuthHeader(),
         },
+        credentials: "include",
         body: JSON.stringify({ name: newKeyName || undefined }),
       });
       if (res.ok) {
@@ -79,7 +83,7 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
         const data = await res.json();
         setError(data.message || "Failed to generate API key");
       }
-    } catch (err) {
+    } catch {
       setError("Network error. Please try again.");
     } finally {
       setIsGenerating(false);
@@ -90,14 +94,15 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
     if (!confirm("Are you sure you want to revoke this API key? This action cannot be undone.")) {
       return;
     }
-    
+
     setIsRevoking(keyId);
     setError(null);
     setSuccess(null);
     try {
       const res = await fetch(`${BACKEND_URL}/api/org/${orgId}/api-keys/${keyId}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${publicKey}` },
+        headers: { ...getAuthHeader() },
+        credentials: "include",
       });
       if (res.ok) {
         setSuccess("API key revoked successfully");
@@ -106,7 +111,7 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
         const data = await res.json();
         setError(data.message || "Failed to revoke API key");
       }
-    } catch (err) {
+    } catch {
       setError("Network error. Please try again.");
     } finally {
       setIsRevoking(null);
@@ -122,8 +127,9 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${publicKey}`,
+          ...getAuthHeader(),
         },
+        credentials: "include",
         body: JSON.stringify({ name: editingName }),
       });
       if (res.ok) {
@@ -135,7 +141,7 @@ export function ApiKeySettings({ orgId, publicKey }: Props) {
         const data = await res.json();
         setError(data.message || "Failed to update API key");
       }
-    } catch (err) {
+    } catch {
       setError("Network error. Please try again.");
     } finally {
       setIsUpdating(null);

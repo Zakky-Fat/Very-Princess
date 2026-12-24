@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useUnifiedWallet } from "@/hooks/useUnifiedWallet";
+import { useWallet } from "@/contexts/WalletContext";
 import { GlassButton } from "@/components/GlassButton";
 import { useSSEWithSWR } from "@/hooks/useSSE";
 import useSWR from "swr";
@@ -18,7 +18,7 @@ interface PendingPayout {
  * @description View and claim pending payouts within the dashboard.
  */
 export default function DashboardPayoutsPage() {
-  const { isConnected, publicKey, claimPayout, isSigning } = useUnifiedWallet();
+  const { isConnected, publicKey, claimPayout, isSigning } = useWallet();
   const [isExporting, setIsExporting] = useState(false);
 
   // Enable SSE for real-time updates

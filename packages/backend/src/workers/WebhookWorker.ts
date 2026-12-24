@@ -43,8 +43,7 @@ export class WebhookWorker {
               "X-Very-Princess-Timestamp": payload.timestamp,
             },
             body: payloadString,
-            // @ts-ignore - signal/timeout is available in native fetch
-            signal: AbortSignal.timeout(10000), 
+            signal: AbortSignal.timeout(10000),
           });
 
           const responseBody = await response.text();

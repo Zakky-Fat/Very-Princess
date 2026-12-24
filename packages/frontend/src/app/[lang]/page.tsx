@@ -1,10 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { WalletButton } from "@/components/WalletButton";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { Locale } from "@/lib/i18n";
 import { getDictionary } from "@/lib/getDictionary";
-import type { Dictionary } from "@/lib/getDictionary";
 
 interface HomePageProps {
   params: {

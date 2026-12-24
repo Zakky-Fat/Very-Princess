@@ -10,7 +10,7 @@
 
 "use client";
 
-import { useUnifiedWallet } from "@/hooks/useUnifiedWallet";
+import { useWallet } from "@/contexts/WalletContext";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -29,7 +29,7 @@ function truncateAddress(address: string): string {
  */
 export function WalletButton() {
   const { isInitialized, isInstalled, isConnected, publicKey, isLoading, connect, disconnect, error } =
-    useUnifiedWallet();
+    useWallet();
 
   // Show a neutral placeholder while we detect Freighter.
   if (!isInitialized) {

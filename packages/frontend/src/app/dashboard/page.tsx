@@ -5,8 +5,14 @@
 
 "use client";
 
-import { useState, useEffect, useCallback, Suspense } from "react";
-import { useState, useEffect, Suspense, useOptimistic, useTransition } from "react";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  Suspense,
+  useOptimistic,
+  useTransition,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { WalletButton } from "@/components/WalletButton";
@@ -15,7 +21,7 @@ import { FundOrgModal } from "@/components/FundOrgModal";
 import { AllocatePayoutModal } from "@/components/AllocatePayoutModal";
 import { WebhookSettings } from "@/components/WebhookSettings";
 import { ApiKeySettings } from "@/components/ApiKeySettings";
-import { useFreighter } from "@/hooks/useFreighter";
+import { useWallet } from "@/contexts/WalletContext";
 import {
   readOrganization,
   readMaintainers,
@@ -29,7 +35,7 @@ import type { Organization, MaintainerBalance } from "@/lib/contractTypes";
 // ── Inner Component (uses useSearchParams) ────────────────────────────────────
 
 function DashboardPageInner() {
-  const { isConnected, publicKey, isInitialized, signTransaction } = useFreighter();
+  const { isConnected, publicKey, isInitialized, signTransaction } = useWallet();
   const searchParams = useSearchParams();
 
   // ── State ─────────────────────────────────────────────────────────────────
@@ -46,9 +52,9 @@ function DashboardPageInner() {
     balances,
     (state, newAlloc: { address: string; amount: bigint }) => {
       const existingIndex = state.findIndex(b => b.address === newAlloc.address);
-      if (existingIndex !== -1) {
+      const current = existingIndex !== -1 ? state[existingIndex] : undefined;
+      if (current) {
         const newState = [...state];
-        const current = newState[existingIndex];
         const newStroops = current.stroops + newAlloc.amount;
         newState[existingIndex] = {
           ...current,
@@ -78,7 +84,7 @@ function DashboardPageInner() {
   // ── Handlers ──────────────────────────────────────────────────────────────
 
   /** Fetch org data, budget, and all maintainer balances from Soroban RPC. */
-  const handleLookupOrg = async (idOverride?: string) => {
+  const handleLookupOrg = useCallback(async (idOverride?: string) => {
     const id = (idOverride ?? orgIdInput).trim();
     if (!id) return;
     setIsLoading(true);
@@ -379,7 +385,7 @@ function DashboardPageInner() {
                   <ApiKeySettings orgId={organization.id} publicKey={publicKey || ""} />
                   <WebhookSettings orgId={organization.id} publicKey={publicKey || ""} />
                 </div>
-              )}
+              )
             )}
           </>
         )}

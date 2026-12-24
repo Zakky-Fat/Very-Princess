@@ -25,7 +25,7 @@ export class WebhookRepository {
         data: { url, ...(secret && { secret }) },
       });
     } else {
-      const webhookSecret = secret || `whsec_${crypto.randomBytes(24).toString("hex")}`;
+      const webhookSecret = secret || `whsec_${randomBytes(24).toString("hex")}`;
       return prisma.webhookConfig.create({
         data: {
           organizationId,
@@ -36,14 +36,14 @@ export class WebhookRepository {
     }
   }
 
-  async createDelivery(webhookConfigId: string, payload: any, statusCode?: number, responseBody?: string, errorMessage?: string) {
+  async createDelivery(webhookConfigId: string, payload: unknown, statusCode?: number, responseBody?: string, errorMessage?: string) {
     return prisma.webhookDelivery.create({
       data: {
         webhookConfigId,
         payload: JSON.stringify(payload),
-        statusCode,
-        responseBody,
-        errorMessage,
+        statusCode: statusCode ?? null,
+        responseBody: responseBody ?? null,
+        errorMessage: errorMessage ?? null,
       },
     });
   }

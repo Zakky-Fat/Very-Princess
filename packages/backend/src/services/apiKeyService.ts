@@ -1,67 +1,61 @@
 /**
  * @file apiKeyService.ts
- * @description Service for managing API keys with secure generation and hashing.
- *
- * This service handles:
- * - Generating secure 32-character alphanumeric API keys
- * - Hashing API keys using SHA-256 for secure storage
- * - Validating API keys against hashed versions
- * - Database operations for API key CRUD operations
+ * @description Service for managing API keys with secure generation and SHA-256 hashing.
  */
 
-import crypto from 'crypto';
-import { prisma } from './db.js';
-
-// ─── Types ────────────────────────────────────────────────────────────────
+import crypto from "node:crypto";
+import { prisma } from "./db.js";
 
 export interface ApiKeyData {
   id: string;
   organizationId: string;
-  name?: string;
+  name?: string | undefined;
   isActive: boolean;
-  lastUsedAt?: Date;
+  lastUsedAt?: Date | undefined;
   createdAt: Date;
   updatedAt: Date;
 }
 
 export interface GeneratedApiKey {
-  plainTextKey: string; // Only shown once during generation
+  plainTextKey: string;
   apiKey: ApiKeyData;
 }
-
-// ─── Service Implementation ────────────────────────────────────────────────
 
 class ApiKeyService {
   private prisma = prisma;
 
   /**
-   * Generate a secure 32-character alphanumeric API key
-   * Uses crypto.randomBytes for cryptographically secure random generation
+   * Generate a cryptographically secure 32-character alphanumeric API key.
    */
-  generateApiKey(): string {
-    const bytes = crypto.randomBytes(16); // 16 bytes = 128 bits of entropy
-    return bytes
-      .toString('base64')
-      .replace(/[^a-zA-Z0-9]/g, '') // Remove non-alphanumeric characters
-      .substring(0, 32); // Ensure exactly 32 characters
+  private createRandomKey(): string {
+    let key = "";
+    while (key.length < 32) {
+      key += crypto
+        .randomBytes(24)
+        .toString("base64")
+        .replace(/[^a-zA-Z0-9]/g, "");
+    }
+    return key.substring(0, 32);
   }
 
   /**
-   * Hash an API key using SHA-256 for secure storage
+   * Hash an API key using SHA-256 for secure storage.
    */
-  private hashApiKey(apiKey: string): string {
-    return crypto.createHash('sha256').update(apiKey).digest('hex');
+  hashApiKey(apiKey: string): string {
+    return crypto.createHash("sha256").update(apiKey).digest("hex");
   }
 
   /**
-   * Generate a new API key for an organization
-   * Returns the plain text key (only shown once) and the stored API key data
+   * Generate a new API key for an organization.
+   * Returns the plain text key (shown only once) and the stored record.
    */
-  async generateApiKey(organizationId: string, name?: string): Promise<GeneratedApiKey> {
-    const plainTextKey = this.generateApiKey();
+  async generateApiKey(
+    organizationId: string,
+    name?: string
+  ): Promise<GeneratedApiKey> {
+    const plainTextKey = this.createRandomKey();
     const hashedKey = this.hashApiKey(plainTextKey);
 
-    // Check if this exact key already exists (extremely unlikely but possible)
     const existingKey = await this.prisma.apiKey.findFirst({
       where: {
         organizationId,
@@ -71,7 +65,6 @@ class ApiKeyService {
     });
 
     if (existingKey) {
-      // In the extremely unlikely case of collision, generate again
       return this.generateApiKey(organizationId, name);
     }
 
@@ -79,7 +72,7 @@ class ApiKeyService {
       data: {
         organizationId,
         hashedKey,
-        name,
+        name: name ?? null,
         isActive: true,
       },
     });
@@ -89,9 +82,9 @@ class ApiKeyService {
       apiKey: {
         id: apiKey.id,
         organizationId: apiKey.organizationId,
-        name: apiKey.name,
+        name: apiKey.name ?? undefined,
         isActive: apiKey.isActive,
-        lastUsedAt: apiKey.lastUsedAt,
+        lastUsedAt: apiKey.lastUsedAt ?? undefined,
         createdAt: apiKey.createdAt,
         updatedAt: apiKey.updatedAt,
       },
@@ -99,8 +92,7 @@ class ApiKeyService {
   }
 
   /**
-   * Validate an API key and return the associated API key data
-   * Updates the lastUsedAt timestamp on successful validation
+   * Validate an API key and update its lastUsedAt timestamp.
    */
   async validateApiKey(apiKey: string): Promise<ApiKeyData | null> {
     const hashedKey = this.hashApiKey(apiKey);
@@ -116,55 +108,53 @@ class ApiKeyService {
       return null;
     }
 
-    // Update last used timestamp
-    await this.prisma.apiKey.update({
+    const updated = await this.prisma.apiKey.update({
       where: { id: keyRecord.id },
       data: { lastUsedAt: new Date() },
     });
 
     return {
-      id: keyRecord.id,
-      organizationId: keyRecord.organizationId,
-      name: keyRecord.name,
-      isActive: keyRecord.isActive,
-      lastUsedAt: keyRecord.lastUsedAt,
-      createdAt: keyRecord.createdAt,
-      updatedAt: keyRecord.updatedAt,
+      id: updated.id,
+      organizationId: updated.organizationId,
+      name: updated.name ?? undefined,
+      isActive: updated.isActive,
+      lastUsedAt: updated.lastUsedAt ?? undefined,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
     };
   }
 
   /**
-   * List all API keys for an organization (excluding the actual keys)
+   * List all API keys for an organization (excluding the actual secrets).
    */
   async listApiKeys(organizationId: string): Promise<ApiKeyData[]> {
     const apiKeys = await this.prisma.apiKey.findMany({
-      where: {
-        organizationId,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
+      where: { organizationId },
+      orderBy: { createdAt: "desc" },
     });
 
-    return apiKeys.map(key => ({
+    return apiKeys.map((key) => ({
       id: key.id,
       organizationId: key.organizationId,
-      name: key.name,
+      name: key.name ?? undefined,
       isActive: key.isActive,
-      lastUsedAt: key.lastUsedAt,
+      lastUsedAt: key.lastUsedAt ?? undefined,
       createdAt: key.createdAt,
       updatedAt: key.updatedAt,
     }));
   }
 
   /**
-   * Revoke an API key (soft delete by setting isActive to false)
+   * Revoke an API key (soft delete by setting isActive to false).
    */
-  async revokeApiKey(organizationId: string, apiKeyId: string): Promise<boolean> {
+  async revokeApiKey(
+    organizationId: string,
+    apiKeyId: string
+  ): Promise<boolean> {
     const result = await this.prisma.apiKey.updateMany({
       where: {
         id: apiKeyId,
-        organizationId, // Ensure the key belongs to the organization
+        organizationId,
       },
       data: {
         isActive: false,
@@ -175,13 +165,17 @@ class ApiKeyService {
   }
 
   /**
-   * Update the name of an API key
+   * Update the display name of an API key.
    */
-  async updateApiKeyName(organizationId: string, apiKeyId: string, name: string): Promise<boolean> {
+  async updateApiKeyName(
+    organizationId: string,
+    apiKeyId: string,
+    name: string
+  ): Promise<boolean> {
     const result = await this.prisma.apiKey.updateMany({
       where: {
         id: apiKeyId,
-        organizationId, // Ensure the key belongs to the organization
+        organizationId,
       },
       data: {
         name,
@@ -191,8 +185,6 @@ class ApiKeyService {
     return result.count > 0;
   }
 }
-
-// ─── Export ─────────────────────────────────────────────────────────────────
 
 export { ApiKeyService };
 export default ApiKeyService;
