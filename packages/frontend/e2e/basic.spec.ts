@@ -33,7 +33,7 @@ test.describe('General UI and Navigation', () => {
     await page.goto('/');
 
     // Click on Dashboard link
-    await page.getByRole('link', { name: 'Dashboard' }).click();
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
 
     // Verify navigation to /dashboard
     await expect(page).toHaveURL(/\/dashboard/);

@@ -50,9 +50,27 @@ const BACKEND_URL =
 
 const WalletContext = createContext<WalletContextType | undefined>(undefined);
 
+interface InjectedFreighter {
+  isConnected?: () => Promise<boolean>;
+  isAllowed?: () => Promise<boolean>;
+  setAllowed?: () => Promise<boolean>;
+  getPublicKey?: () => Promise<string>;
+  getNetwork?: () => Promise<string>;
+  signTransaction?: (xdr: string, opts?: unknown) => Promise<string>;
+  signBlob?: (blob: string, opts?: unknown) => Promise<string>;
+}
+
+function getInjectedFreighter(): InjectedFreighter | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { freighter?: InjectedFreighter }).freighter;
+}
+
 async function detectNetwork(): Promise<NetworkType> {
   try {
-    const net = await getNetwork();
+    const injected = getInjectedFreighter();
+    const net = injected?.getNetwork
+      ? await injected.getNetwork()
+      : await getNetwork();
     return net === "PUBLIC" ? "public" : "testnet";
   } catch {
     return "testnet";
@@ -73,7 +91,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   const checkConnection = useCallback(async () => {
     try {
-      const installed = await freighterIsConnected();
+      const injected = getInjectedFreighter();
+      const installed = injected?.isConnected
+        ? await injected.isConnected()
+        : await freighterIsConnected();
       if (!installed) {
         setState((prev) => ({
           ...prev,
@@ -85,9 +106,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const allowed = await isAllowed();
+      const allowed = injected?.isAllowed
+        ? await injected.isAllowed()
+        : await isAllowed();
       if (allowed) {
-        const pk = await getPublicKey();
+        const pk = injected?.getPublicKey
+          ? await injected.getPublicKey()
+          : await getPublicKey();
         const network = await detectNetwork();
         setState((prev) => ({
           ...prev,
