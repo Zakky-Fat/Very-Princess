@@ -68,9 +68,12 @@ function getInjectedFreighter(): InjectedFreighter | undefined {
 async function detectNetwork(): Promise<NetworkType> {
   try {
     const injected = getInjectedFreighter();
-    const net = injected?.getNetwork
-      ? await injected.getNetwork()
-      : await getNetwork();
+    if (injected) {
+      if (!injected.getNetwork) return "testnet";
+      const net = await injected.getNetwork();
+      return net === "PUBLIC" ? "public" : "testnet";
+    }
+    const net = await getNetwork();
     return net === "PUBLIC" ? "public" : "testnet";
   } catch {
     return "testnet";
